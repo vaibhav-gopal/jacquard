@@ -146,6 +146,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "indexmap",
+ "jacquard-activate",
  "jacquard-nix",
  "jacquard-plan",
  "serde_json",
@@ -155,7 +156,9 @@ dependencies = [
 name = "jacquard-activate"
 version = "0.0.0"
 dependencies = [
+ "jacquard-nix",
  "jacquard-plan",
+ "serde_json",
  "thiserror",
 ]
 
