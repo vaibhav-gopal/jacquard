@@ -1,0 +1,88 @@
+# Jacquard — TODO
+
+Milestones follow DESIGN.md §21. The archived repos (`C:\vg-workspace\work\AMD-2025\MTAG-repos\{Loom,silk}`)
+are reference only: port logic, never docs or org-specific config. **The
+dotfiles repo is never modified**; Jacquard adapts to it.
+
+## M0 — Scaffold
+- [x] Cargo workspace with the first crates from DESIGN.md §19 (plan, nix, git, tailscale, activate, binary); the rest are added at their milestone
+- [x] `flake.nix`: inputs nixpkgs (26.05) + crane only; package, dev shell, checks, `lib`, pure-eval `nix/tests`
+- [x] `justfile`; CI: Rust on Linux/macOS/Windows, `nix flake check` on Linux/macOS
+
+## M1 — Push deploys
+- [ ] `jacquard-plan`: plan schema v2, validation, pretty diff
+- [ ] `nix/lib`: machine-source default derivation (`?dir=nix`, WSL detection via `config.wsl.enable`, embedded `homeConfigurations`)
+- [ ] `nix/modules/layer`: agent + app host for NixOS, applied via `extendModules`
+- [ ] darwin: agent launchd plist install; check whether `darwinSystem` exposes `extendModules`
+- [ ] `jacquard-nix`: eval/build/copy wrappers (argv only, timeouts)
+- [ ] `jacquard-activate`: `nixos`, `darwin`, `home-manager`, `agent` activators
+- [ ] `jacquard deploy <machine> --push` over Tailscale SSH + connectivity guard
+- [ ] vgwsl2 runs its own `tailscaled` node
+- [ ] Deploy dotfiles to vgkraken, vgnixmini, vgwsl2, vgmacbook
+
+## M2 — Agents
+- [ ] `jacquard-tailscale`: LocalAPI `WhoIs`, status
+- [ ] Controller: polling both sources, releases, SQLite state
+- [ ] Signed binary cache on the controller
+- [ ] Agent: long-poll, realise, activate in order, guard, health, report
+- [ ] Offline convergence to the latest release
+- [ ] `jacquard drift` incl. "Jacquard layer missing" detection
+- [ ] NixOS VM tests: activation + rollback
+- [ ] Fixture mirroring the dotfiles layout (root composing `path:` subflakes) deploys unchanged
+
+## M3 — Apps (native)
+- [ ] Manifest schema v1 in `nix/lib` (types + validation), placeholder resolution
+- [ ] `jacquard check` (evaluates the same library; no Rust re-implementation)
+- [ ] `mkDeployments`: placement.toml, machines.toml, third-party `apps/`, optional jacquard.toml
+- [ ] Port allocation + `jacquard.lock` (stable, never renumbers)
+- [ ] Renderers: systemd (hardened, loopback-only), launchd
+- [ ] `app` activator + app host linking units into `/run/systemd/system`
+- [ ] Secrets: `jacquard-secrets` decrypts per machine to `/run/jacquard/secrets/<app>/`; `{needs.x.value}` wrapper
+- [ ] Ingress: `local` + `tailnet` via Tailscale Services, path fallback for `prefix = "supported"`
+- [ ] `app` needs: loopback on same machine, tailnet URL otherwise; startup ordering
+- [ ] `jacquard dev` (ports, `./.jacquard/state`, dev secrets, `--with`)
+- [ ] `jacquard place`
+- [ ] Platform checks at placement (DESIGN.md §4.2): manifest `platforms`, no containers on macOS, builder availability per system
+- [ ] App deploys on a non-NixOS systemd Linux machine with only Nix + agent (enroll installs Nix)
+- [ ] Create the `vg-deployments` repo (`C:\vg-workspace\projects\vg-deployments`, github `vaibhav-gopal/vg-deployments`); add a manifest to alfred; deploy alfred to vgnixmini
+
+## M4 — Input bumps
+- [ ] App-input + scheduled triggers (poll; optional GitHub checks gate) → bump in the deployments lock only
+- [ ] Stage guard (port from `Loom/loom-cli/loom_deploy/cd.py` `update_bundle`)
+- [ ] drvPath diff → affected units; regression-only gating (port `_validate_bump`)
+- [ ] Lock commit, rebase-or-abort, deploy key (deployments repo only; machine source is read-only)
+- [ ] Policies, waves, approval supersession, partial releases
+
+## M5 — Containers & needs
+- [ ] `container` renderer: layered OCI image from the package closure + podman systemd unit
+- [ ] `image` runtime: pinned digest fetched via Nix
+- [ ] `compose` runtime: env file + publish-only override; never parse or generate networks
+- [ ] Built-in per-machine Postgres app unit; per-app database/role; generated password
+- [ ] `device` needs (gpu, kvm) against reported capabilities
+- [ ] Backups for `state.backup` (restic target from placement)
+- [ ] `jacquard dev --container`
+
+## M6 — Dashboard
+- [ ] `jacquard-api` + HTTP/SSE; `tailscale serve` identity; typed actions, deny by default
+- [ ] `web/`: fleet grid, releases + diffs, approvals, audit, app detail
+
+## M7 — Rollback & tailnet
+- [ ] Lock-splice rollback per input (port `_previous_locked_node`, `rollback_bundle`)
+- [ ] Release rollback
+- [ ] `machines discover`, `enroll` (writes `machines.toml`, prints machine-source snippet, installs layer)
+- [ ] `public` routes via Funnel; Funnel-only `/hooks/github`
+- [ ] Key-expiry + tag-mismatch warnings
+
+## M8 — Hardening
+- [ ] Headscale end-to-end VM suite
+- [ ] Notification sinks
+- [ ] Weft-generated API types (`schema/jacquard.weft`)
+
+## Decisions pending (DESIGN.md §22)
+- [ ] Controller host
+- [ ] `extendModules` on nix-darwin
+- [ ] podman vs docker
+- [ ] Tailscale Services availability
+- [ ] Postgres major upgrades
+- [ ] `lan` exposure level
+- [ ] darwin builds when the Mac is offline

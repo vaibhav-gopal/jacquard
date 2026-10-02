@@ -1,0 +1,16 @@
+[package]
+name = "jacquard-nix"
+description = "Nix eval/build/copy wrappers and flake.lock reading, editing and splicing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

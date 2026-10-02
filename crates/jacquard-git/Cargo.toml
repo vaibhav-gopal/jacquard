@@ -1,0 +1,13 @@
+[package]
+name = "jacquard-git"
+description = "Git worktrees, commits and rebase-or-abort for the deployments repo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

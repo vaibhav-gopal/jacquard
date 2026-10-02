@@ -1,0 +1,5 @@
+# Plans and diffs must be deterministic: iteration order never depends on hashing.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use indexmap::IndexMap for deterministic iteration" },
+    { path = "std::collections::HashSet", reason = "use indexmap::IndexSet for deterministic iteration" },
+]

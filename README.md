@@ -1,0 +1,88 @@
+# Jacquard
+
+**Continuous deployment for Nix machines and apps, over Tailscale.**
+
+Jacquard keeps a fleet matching its sources:
+
+- **Machines** are built from a flake of system configurations, such as a
+  dotfiles repo, used exactly as it is.
+- **Apps** come from their own project repos. Each project publishes a
+  small manifest describing how it runs. A deployments repo says where
+  each app runs and how it's exposed.
+
+Targets are NixOS, NixOS-WSL, nix-darwin and standalone Nix. Apps run
+natively or in containers built from the same Nix package. Every machine
+pulls its updates, health-checks itself, and rolls back automatically if
+something breaks.
+
+## Status
+
+**Pre-alpha — design phase.** See [DESIGN.md](DESIGN.md) for the full
+proposal and [TODO.md](TODO.md) for progress.
+
+## Three owners, one fact each
+
+| | Lives in | Says |
+|---|---|---|
+| **Build** | the project flake's `packages` | how to build it |
+| **Manifest** | the project flake's `jacquardApps.<name>` | how it runs: processes, named endpoints, needs, routes. No ports, hosts or Docker |
+| **Placement** | the deployments repo | where it runs, native or container, how it's exposed, secrets |
+
+Jacquard assigns ports, provisions databases and secrets, renders services,
+and configures Tailscale ingress. Apps never describe networks.
+
+## A manifest
+
+```nix
+# in the app's flake outputs: plain data, no library
+jacquardApps.alfred = {
+  schema = 1;
+  processes.server = {
+    package = "alfred-server";
+    command = [ "alfred-server" ];
+    env = { ALFRED_PORT = "{listen.http.port}"; ALFRED_DATA = "{state}"; };
+    listen.http = { protocol = "http"; };
+    health = { http = "/api/health"; endpoint = "http"; };
+  };
+  state.backup = true;
+  routes.web = { endpoint = "server.http"; prefix = "root-only"; };
+  platforms = [ "linux" "darwin" ];
+};
+```
+
+## A placement
+
+```toml
+# vg-deployments/placement.toml
+[apps.alfred]
+source  = "alfred"
+machine = "vgnixmini"
+runtime = "native"        # or "container": same package, no Dockerfile
+
+[apps.alfred.routes.web]
+expose = "tailnet"        # local | tailnet | public
+host   = "alfred"         # → https://alfred.<tailnet>.ts.net
+```
+
+## Usage (planned)
+
+```sh
+jacquard dev                        # run this project's manifest locally
+jacquard check                      # validate a manifest (use in the app's CI)
+jacquard place alfred vgnixmini     # edit placement
+jacquard status                     # fleet, units, health
+jacquard deploy vgmacbook --push    # bootstrap / one-off push over Tailscale SSH
+jacquard approve <release>          # let a gated machine move forward
+jacquard rollback vgnixmini:app:alfred
+jacquard rollback --input alfred    # undo one app's update fleet-wide
+```
+
+The CLI (`jacquard` / `jqd`) runs natively on Linux, macOS and Windows.
+
+## Building
+
+```sh
+cargo build
+just test
+nix build          # flake inputs: nixpkgs + crane only
+```

@@ -1,0 +1,862 @@
+# Jacquard — Design Proposal
+
+**Status:** Proposal · **Version:** 0.2 · **Date:** 2026-09-30
+**Supersedes:** Loom and the app half of Silk (both archived and used only
+as reference; their documentation is not carried over)
+
+---
+
+## 1. Summary
+
+Jacquard continuously deploys Nix-built **machines** and **apps** to a fleet
+over Tailscale.
+
+- **Machines** come from a flake that defines system configurations. The
+  first one is my dotfiles repo, used exactly as it is.
+- **Apps** come from their own project repos. Each project publishes a small
+  **manifest** (plain data) describing how the app runs and what it needs. A
+  separate **deployments repo** decides where each app runs and how it is
+  exposed.
+- **Destinations**: NixOS, NixOS-WSL, nix-darwin, and standalone Nix on any
+  Linux or macOS machine.
+- **Runtimes**: every app can run **natively** (a hardened service) or in a
+  **container** that Jacquard builds from the same Nix package. Prebuilt
+  images and existing compose files are supported too.
+- **The loop**: a change lands. Jacquard evaluates exactly what it affects,
+  blocks only on *new* failures, builds once, and caches the result on the
+  tailnet. Each machine then pulls and activates its new generation,
+  verifies its health, and rolls itself back if anything breaks.
+
+The Jacquard loom was the first programmable loom: punched cards chose which
+threads to raise, so the pattern wove itself. Here the flakes are the card
+deck, and machines weave themselves to match.
+
+## 2. Lessons from Loom and Silk
+
+### What worked and carries forward
+- **Regression-only gating.** After an input bump, re-check each failure
+  against the previous lock, and block only on regressions.
+- **Per-input rollback by lock splicing.** Restore one input's previous
+  locked node instead of reverting commits.
+- **An approval queue with supersession**, an append-only audit log, and
+  always deploying the *validated* revision.
+- **Typed provision requests.** The app asks for a database or a secret, and
+  the platform fills the request.
+- **Declaring an endpoint once** and resolving it per context.
+- **Eval-time validation**: missing providers, path conflicts, dependency
+  ordering.
+- **A machine-readable manifest** driving tools, instead of hard-coded lists.
+
+### What went wrong
+- **The app library and the deployer met in the middle.** Silk let apps
+  describe host-level topology: host ports, nginx paths, Docker networks,
+  gateways, and per-environment profiles and scopes. Loom still had to patch
+  all of it. It used `mkForce` on proxy targets, hard-coded generated unit
+  names, and shipped a `db:5432` resolver that assumed an app's internal
+  compose layout. The same fact was declared in up to three places, and a
+  port or prefix change needed edits in the app repo, Silk *and* Loom.
+- **Environments lived inside the app library.** Profiles (dev, compose-dev,
+  compose-prod) and scopes (self, host, container, gateway, network) made every
+  app carry every environment's topology.
+- **Jacquard generated Docker Compose from Nix.** The result was two
+  merged compose files, five layers of env injection, and generated config
+  nobody could debug.
+- **Everything was baked into one host build.** Every app release was a lock
+  bump in the fleet repo and a full host rebuild.
+- **One org, NixOS only, push-over-SSH from CI.** Offline machines missed
+  deploys.
+- **Operationally**:
+  - three god files totalling about 8,300 lines
+  - likely command injection from the dashboard
+  - commands allowed by default
+  - locks that could wedge forever
+  - passwords piped to `sudo`
+
+### The rule that follows
+**Every fact has exactly one owner, and nobody reaches into another owner's
+internals.** Sections 4 and 5 define the owners.
+
+## 3. Goals and non-goals
+
+### Goals
+1. **Clean contracts.** The app manifest, the placement and the machine
+   config are separate, versioned and validated. Changing one never requires
+   editing another.
+2. **Any Nix platform, both runtimes.** Native and container execution,
+   chosen at placement time, from the same package.
+3. **Pull-based convergence.** Machines that are asleep or offline catch up
+   when they return. Laptops are first-class.
+4. **Safe by construction.** Every activation is verified and automatically
+   reversible, including network-breaking ones.
+5. **Tailscale-native.** Identity, transport, ingress and access control
+   all come from the tailnet.
+6. **Sources stay untouched.** Jacquard adapts to how a machine source is
+   laid out, and never requires restructuring it.
+7. **Small footprint.** One binary, SQLite, a Nix library.
+
+### Non-goals
+- Deploying anything that isn't built from a Nix flake. Prebuilt images are
+  pinned and fetched through Nix.
+- Scheduling or bin-packing. Placement is declared, not computed.
+- Modelling or generating container networks.
+- Managing Windows natively. Windows takes part via NixOS-WSL, and the CLI
+  runs natively on Windows.
+- Being a CI system for projects.
+
+## 4. The model: three owners
+
+| Owner | Lives in | Declares | Never mentions |
+|---|---|---|---|
+| **Build** | the project's flake `packages` | how to build the app (plain Nix, no Jacquard) | anything about deployment |
+| **App manifest** | the project's flake output `jacquardApps.<name>` (plain data) | processes; named endpoints (**no port numbers**); needs; persistent state; routes and whether they can run under a URL prefix; supported platforms | machines, ports, hostnames, exposure, runtime choice, other apps' internals |
+| **Placement** | the **deployments repo** | which machine runs each app; runtime (native or container); how each route is exposed; secret values; policy | how an app works inside |
+| **Machine** | the machine source (dotfiles) | what each machine *is*: OS, users, system config | apps |
+| **Jacquard** | — | assigns ports, provisions needs, renders units, configures ingress, validates everything | — |
+
+Only Jacquard sees both a manifest and a placement, so it's the only place
+where networking and wiring are decided.
+
+**Jacquard reads exactly two flakes, and they stay independent:**
+- **The machine source** (dotfiles) is read-only to Jacquard.
+- **The deployments repo** is the only flake whose lock Jacquard writes.
+
+The deployments repo never imports the machine source, and refers to
+machines by name only. A release pairs one revision of each, so pushing
+dotfiles redeploys machines and pushing deployments redeploys apps, without
+either waiting on the other.
+
+### 4.1 Terms
+
+| Term | Meaning |
+|------|---------|
+| **Machine source** | A flake with `nixosConfigurations`/`darwinConfigurations` (the dotfiles repo). |
+| **Deployments source** | The deployments repo: placement, secrets, third-party manifests, and the app projects as flake inputs. |
+| **Unit** | One activatable thing on a machine: `system`, `home`, `agent`, or `app:<name>`. Each has its own generations and rollback. |
+| **Plan** | The deploy IR: for each machine, its units as derivations plus activation kind and policy. |
+| **Release** | A (machine source rev, deployments rev) pair with its evaluated plan and build results. Immutable. |
+| **Runtime** | How an app process executes: `native`, `container`, `image` or `compose`. |
+| **Exposure** | How a route is reachable: `local`, `tailnet` or `public`. |
+
+### 4.2 Platform support
+
+Everything is built with Nix, but **apps require only Nix on the machine,
+not NixOS**. On a target machine, an app needs Nix, an init system Jacquard
+can drive (systemd or launchd), and the Jacquard agent. `jacquard enroll`
+installs Nix and the agent where missing.
+
+| Target | `system` unit (machine source) | Apps: native | Apps: container / image / compose |
+|---|---|---|---|
+| NixOS | full system | yes (systemd) | yes (podman) |
+| NixOS-WSL | full system | yes (systemd in WSL) | yes |
+| Other systemd Linux + Nix (Ubuntu, Debian, Raspberry Pi OS, Ubuntu-on-WSL, VPS) | `home` only (system-manager later) | yes (systemd) | yes |
+| macOS + nix-darwin | full system | yes (launchd) | no |
+| macOS, Nix only | `home` only | yes (launchd) | no |
+| Windows native | — | — | — |
+
+Out of scope:
+- Windows native. That stays with `vg-dotfiles`, and Windows apps run
+  through WSL.
+- Linux without systemd.
+- Managed container platforms (Kubernetes, Fly, Cloud Run).
+
+Constraints that `jacquard check` enforces at placement time:
+- container-only apps can't be placed on macOS
+- a manifest's `platforms` must include the machine's
+- an ARM Linux machine needs an `aarch64-linux` builder: emulation on an
+  x86 builder, or the machine builds its own closure
+
+## 5. The app manifest
+
+### 5.1 Principles
+- **It is data, not code.** A project imports no Jacquard library to be
+  deployable. It publishes an attrset.
+- **It describes *running*, not building.** Packages are referenced by name
+  from the project's own `packages.<system>`, and Jacquard builds them for
+  each machine's system. Nothing about the build appears in the manifest.
+- **It never decides containerization.** A process description (command,
+  env, endpoints, state) is already enough to run the process natively
+  *or* in a container, and Jacquard chooses per placement.
+- **It never contains port numbers, hosts or URLs of other things.**
+  Everything environment-specific arrives through **placeholders**.
+
+### 5.2 Schema (v1)
+
+```nix
+jacquardApps.<name> = {
+  schema = 1;
+  description = "…";
+
+  processes.<process> = {
+    package = "<name in packages.<system>>";   # or `image` (below) for non-Nix software
+    command = [ "<exe>" "--flag" "{placeholder}" ];
+    env     = { NAME = "literal or {placeholder}"; };
+    listen.<endpoint> = { protocol = "http"; };  # "http" | "tcp"; Jacquard assigns the port
+    health  = { http = "/healthz"; endpoint = "<endpoint>"; };   # or { tcp = "<endpoint>"; } / { command = [ … ]; }
+    schedule = null;                            # e.g. "daily" → a timer job instead of a service
+    after   = [ ];                              # start ordering within the app
+  };
+
+  needs.<need> = { type = "postgres"; }                                   # a database for this app
+              // { type = "secret"; }                                     # a secret, bound at placement
+              // { type = "app"; app = "<other>"; endpoint = "<route>"; } # another app
+              // { type = "device"; device = "gpu"; };                    # "gpu" | "kvm"
+
+  state = { backup = true; };                   # omit for stateless apps
+
+  routes.<route> = {
+    endpoint   = "<process>.<endpoint>";
+    prefix     = "supported";                   # or "root-only": the app can't live under /path
+    websockets = false;
+  };
+
+  platforms = [ "linux" "darwin" ];
+};
+```
+
+That is the entire contract. Everything else is Jacquard's job.
+
+**Non-Nix software** replaces `package` with a pinned image. Only the
+container runtime can run it:
+
+```nix
+processes.grafana = {
+  image = { ref = "docker.io/grafana/grafana"; digest = "sha256:…"; };
+  env   = { GF_SERVER_HTTP_PORT = "{listen.http.port}"; GF_PATHS_DATA = "{state}"; };
+  listen.http = { protocol = "http"; };
+};
+```
+
+**Existing compose apps** use the escape hatch instead of `processes`. The
+compose file is the app's own business, and Jacquard only connects its
+edges:
+
+```nix
+compose = {
+  file = "deploy/compose.yml";                  # relative to the project flake
+  env  = { DATABASE_URL = "{needs.db.url}"; };  # written to an env file for compose
+  listen.web = { service = "frontend"; port = 3000; protocol = "http"; };  # container-internal port
+};
+```
+
+### 5.3 Placeholders
+
+| Placeholder | Resolves to |
+|-------------|-------------|
+| `{listen.<e>.port}`, `{listen.<e>.host}`, `{listen.<e>.addr}` | the assigned port; the bind address (`127.0.0.1` natively, `0.0.0.0` inside a container); `host:port` |
+| `{state}` | the persistent state directory |
+| `{needs.<n>.url}` | Postgres URL, or another app's route URL (loopback if it's on the same machine, tailnet URL otherwise) |
+| `{needs.<n>.host}` / `.port` / `.database` / `.user` / `.passwordFile` | Postgres parts |
+| `{needs.<n>.path}` | a secret, as a file path (preferred) |
+| `{needs.<n>.value}` | a secret's contents, injected at process start by a wrapper; never written to the store |
+| `{route.<r>.url}`, `{route.<r>.prefix}` | the app's own external URL and path prefix (`""` at root), e.g. for OAuth callbacks |
+| `{app.name}`, `{machine.name}` | identity |
+
+An unknown placeholder, or a reference to an undeclared need or endpoint,
+is an error at `jacquard check` time.
+
+### 5.4 Example: alfred
+
+```nix
+# alfred/flake.nix (outputs)
+jacquardApps.alfred = {
+  schema = 1;
+  description = "Personal hub: notes, files, duties";
+  processes.server = {
+    package = "alfred-server";
+    command = [ "alfred-server" ];
+    env = { ALFRED_PORT = "{listen.http.port}"; ALFRED_DATA = "{state}"; };
+    listen.http = { protocol = "http"; };
+    health = { http = "/api/health"; endpoint = "http"; };
+  };
+  state.backup = true;
+  routes.web = { endpoint = "server.http"; prefix = "root-only"; };
+  platforms = [ "linux" "darwin" ];
+};
+```
+
+### 5.5 Tooling for app authors (no library needed)
+- **`jacquard check`**, or `nix run github:<me>/jacquard#check` in CI,
+  validates the manifest: schema, placeholders, needs, endpoints, routes,
+  image digests, and platform/runtime combinations.
+- **`jacquard dev`** runs the manifest locally from the project directory:
+  - assigns free ports and creates `./.jacquard/state/<app>`
+  - starts a throwaway Postgres from Nix if one is needed
+  - reads dev secrets from `./.jacquard/secrets/`
+  - binds `app` needs to URLs given with `--with search=http://…`
+  - prints each route's URL
+  - `--container` runs it in the container runtime (Linux)
+
+  This replaces Silk's profiles, process-compose and compose-dev. There is
+  one manifest, rendered for a different target.
+
+## 6. Placement: the deployments repo (`vg-deployments`)
+
+```
+vg-deployments/
+  flake.nix          inputs: nixpkgs, jacquard, and one input per app project
+  placement.toml     what runs where, and how it's exposed
+  machines.toml      machine identity facts: host age key, capabilities (written by enrollment)
+  apps/              manifests for third-party software I don't own (e.g. grafana.nix)
+  secrets/*.age      app secrets, encrypted to me + the machines that need them
+  jacquard.lock      assigned ports, generated by Jacquard and committed
+  jacquard.toml      optional: machine-source location + per-machine overrides (address, policy, exclusions)
+```
+
+```nix
+# vg-deployments/flake.nix
+{
+  inputs = {
+    nixpkgs.url  = "github:NixOS/nixpkgs/nixos-25.11";
+    jacquard     = { url = "github:<me>/jacquard"; inputs.nixpkgs.follows = "nixpkgs"; };
+    alfred       = { url = "github:<me>/alfred";   inputs.nixpkgs.follows = "nixpkgs"; };
+  };
+  outputs = inputs: {
+    jacquard = inputs.jacquard.lib.mkDeployments { inherit inputs; root = ./.; };
+  };
+}
+```
+
+```toml
+# vg-deployments/placement.toml
+[apps.alfred]
+source  = "alfred"            # flake input; manifest defaults to jacquardApps.<table key>
+machine = "vgnixmini"
+runtime = "native"            # native | container   (image/compose apps are always containers)
+policy  = "auto"              # auto | approve | manual
+
+[apps.alfred.routes.web]
+expose = "tailnet"            # local | tailnet | public
+host   = "alfred"             # → https://alfred.<tailnet>.ts.net
+
+# [apps.alfred.needs.openai]
+# secret = "alfred-openai-key"   # → secrets/alfred-openai-key.age
+```
+
+Rules:
+- Running the same manifest twice (e.g. on two machines) uses two tables with
+  `app = "alfred"`.
+- `jacquard.lock` makes port assignments stable across changes and
+  reviewable in git. Jacquard allocates new ports and writes the lock, and
+  never renumbers an existing assignment.
+- The repo never imports the machine source. It refers to machines only by
+  name.
+- `jacquard place alfred vgnixmini` is a convenience that edits
+  `placement.toml`. Hand-editing is equally valid.
+
+### 6.1 Why not a per-project deployment repo
+A manifest changes with the code (a new env var, endpoint or need). If it
+lived in a separate `<project>-deployment` repo, every such change would be a
+two-repo change plus a lock bump, which is exactly the Silk/Loom failure.
+So manifests live **in the project**. The deployments repo holds only
+*where and how exposed*, plus manifests for third-party software, where a
+separate definition is unavoidable.
+
+## 7. Networking
+
+The survey of real apps (personal and former AMD) shows the traffic that
+actually occurs:
+- ingress into services on the same machine
+- an app talking to its own database
+- occasionally, one app calling another
+
+There were no queues, no service meshes and no multi-tier networks. Jacquard
+models exactly that:
+
+- **Endpoints are assigned.** Natively, processes bind `127.0.0.1:<assigned>`.
+  In containers they bind `0.0.0.0:<assigned>` inside and are published to
+  `127.0.0.1:<assigned>` on the host. Nothing listens on a routable
+  interface except the ingress.
+- **There is one ingress per machine, owned by Jacquard.** Apps get no
+  in-app reverse proxy and there is no second proxy layer.
+- **Exposure has three levels, set in placement:**
+
+  | `expose` | Result |
+  |----------|--------|
+  | `local` | loopback only (reachable by other apps on the machine through `needs`) |
+  | `tailnet` | `https://<host>.<tailnet>.ts.net` via **Tailscale Services** (one hostname per app, so apps run at `/`). Fallback: `https://<machine>.<tailnet>.ts.net/<host>`, allowed only when the route's `prefix = "supported"` |
+  | `public` | the same, via Tailscale Funnel, and only if the machine's policy allows it |
+
+- **App-to-app** calls go through `needs` of `type = "app"`. On the same
+  machine the need resolves to the loopback endpoint; otherwise it resolves
+  to the target's tailnet URL. The consuming app's code is identical either
+  way. Jacquard checks that the target exists, exposes that route, and is
+  reachable at the needed exposure, and it orders startup.
+- **Container networking is out of scope.** Jacquard-run containers use
+  host-loopback publishing only. Compose apps keep whatever private
+  networks their compose file defines, and Jacquard never reads or generates
+  them.
+- **Where unix sockets are possible** (native runtime, `local` exposure),
+  Jacquard may bind a socket instead of a port. This is an optimization,
+  invisible to the app when it uses `{listen.<e>.addr}`.
+
+## 8. Runtimes
+
+| Runtime | Source | Platforms | How Jacquard runs it |
+|---------|--------|-----------|----------------------|
+| `native` (default) | `package` | Linux, macOS | Linux: a systemd service with a dynamic user, `StateDirectory=`, `ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`, loopback-only. macOS: a launchd daemon running as a dedicated service user |
+| `container` | `package` | Linux | Jacquard builds an OCI image **from the package's own Nix closure** (layered, no Dockerfile) with the process's command and env, then runs it under podman from a systemd unit. It bind-mounts the state directory and secrets, and publishes assigned ports to loopback |
+| `image` | pinned `image` | Linux | same as `container`, but the image is fetched through Nix by digest, so it is cached and signed in the fleet cache |
+| `compose` | the app's `compose` file | Linux | `podman compose` (or `docker compose`) with project name `<app>`, a generated env file, and a small override that only publishes declared `listen` ports to loopback |
+
+**When to choose a container.**
+- Nix already gives reproducibility, and systemd hardening gives most of
+  the isolation. So `native` is the default and the only runtime on macOS.
+- Choose `container` for stronger isolation, such as untrusted code or CI
+  runners, or when you want to mirror a container-based production.
+- `image` and `compose` exist for software you don't build.
+- Switching an app between `native` and `container` is a one-line placement
+  change.
+
+## 9. Needs: what Jacquard provisions
+
+| Need | Provisioned as |
+|------|----------------|
+| `state` | `/var/lib/jacquard/<app>` (Linux), `/Library/Application Support/jacquard/<app>` (macOS). Backed up if `backup = true` |
+| `postgres` | a Jacquard-managed Postgres **per machine**, itself an app unit created on first use, with one database and role per app. The password is generated, stored encrypted, and exposed as `passwordFile`. It works the same on every platform, because it doesn't depend on the machine's system config |
+| `secret` | decrypted **by the agent on the machine** with the machine's host key into `/run/jacquard/secrets/<app>/<name>` (tmpfs, mode 0400, owned by the app's user) |
+| `app` | resolved to a URL (§7); startup ordering between apps on the same machine |
+| `device` | validated against the machine's reported capabilities; on Linux, passes the device through to native services or containers (`/dev/kvm`, GPU devices) |
+
+Backups are a built-in scheduled job per app with `state.backup`. The
+backup target is set in `placement.toml` (restic to a machine on the
+tailnet, or external storage).
+
+## 10. How units reach a machine
+
+### 10.1 Unit kinds
+
+| Unit | From | Contains |
+|------|------|----------|
+| `system` | machine source | the machine's NixOS or darwin configuration |
+| `home` | machine source | standalone home-manager, only for machines without a system config |
+| `agent` | Jacquard | the agent and the app host |
+| `app:<name>` | deployments source | one app's rendered units: service files, wrappers, image, env |
+
+Apps are **separate units**, not modules baked into the system build.
+- An app release never touches the machine source or rebuilds the OS.
+- Every app has its own generations and instant rollback.
+- The blast radius of an app change is that app.
+
+### 10.2 Installing the Jacquard layer without touching the machine source
+
+The machine source is deployed as it is. Jacquard adds its own layer:
+
+- **NixOS / NixOS-WSL**: a NixOS configuration normally has to declare every
+  service it runs, so Jacquard composes on top of it. It builds
+  `nixosConfigurations.<m>.extendModules { modules = [ jacquard.nixosModules.layer ]; }`,
+  which adds the agent plus a small **app host**. The app host links the
+  current app units into `/run/systemd/system` at boot and on activation.
+  The dotfiles repo is unchanged; the layer exists only in what Jacquard
+  deploys.
+- **nix-darwin**: Jacquard installs its own launchd plists in
+  `/Library/LaunchDaemons`. nix-darwin manages only the plists it declares,
+  so they coexist. No extension is needed. If nix-darwin's configuration
+  exposes `extendModules`, that is used instead.
+- **Standalone Linux**: the agent and app host are ordinary systemd units in
+  `/etc/systemd/system`, installed by enrollment.
+
+**Caveat.** If I run `nixos-rebuild switch` straight from dotfiles on a
+NixOS machine, the layer (and with it the agent) disappears until the next
+Jacquard deploy. `jacquard drift` and the dashboard flag this, and
+`just build` can simply be replaced by `jacquard deploy`.
+
+### 10.3 Rendering: one implementation, in Nix
+The manifest and placement are rendered **by `jacquard.lib` in Nix, and only
+there**. One renderer serves each target:
+- systemd
+- launchd
+- container: the image plus a systemd unit
+- compose: an env file plus an override
+- dev: the process list consumed by `jacquard dev`
+
+`jacquard check` is an evaluation of the same library. Nothing in Rust
+re-implements schema or wiring logic. That rule directly answers Silk's
+duplicated definitions.
+
+Evaluation produces per-machine app derivations. All placeholders resolve at
+evaluation time: ports come from `jacquard.lock`, and secrets are file paths.
+The only exception is `{needs.<n>.value}`, which a wrapper reads at process
+start.
+
+## 11. The plan (deploy IR)
+
+Evaluated with `nix eval --json` (drvPaths only, no builds) and combined
+from both sources:
+
+```json
+{
+  "schema": 2,
+  "sources": { "machines": "github:vaibhav-gopal/dotfiles?dir=nix@<rev>",
+               "deployments": "github:vaibhav-gopal/vg-deployments@<rev>" },
+  "machines": {
+    "vgnixmini": {
+      "platform": "nixos", "system": "x86_64-linux", "address": "vgnixmini",
+      "units": [
+        { "id": "system", "kind": "nixos", "drvPath": "…", "layered": true },
+        { "id": "app:alfred", "kind": "app", "runtime": "native", "drvPath": "…",
+          "health": [ { "http": "http://127.0.0.1:41003/api/health" } ],
+          "routes": [ { "expose": "tailnet", "service": "svc:alfred", "target": "127.0.0.1:41003" } ] }
+      ],
+      "policy": { "mode": "auto", "wave": 1, "rollback": "on-failure", "connectivityTimeout": 90 }
+    },
+    "vgmacbook": {
+      "platform": "darwin", "system": "aarch64-darwin", "address": "vgmacbook",
+      "units": [ { "id": "system", "kind": "darwin", "drvPath": "…" },
+                 { "id": "agent", "kind": "agent", "drvPath": "…" } ],
+      "policy": { "mode": "approve", "wave": 2 }
+    }
+  }
+}
+```
+
+### 11.1 Machine source: default derivation
+Jacquard reads `nixosConfigurations` and `darwinConfigurations` directly.
+
+- **Platform** is detected from the config: `darwin`, `nixos-wsl` when
+  `config.wsl.enable` is set, otherwise `nixos`.
+- **Address** defaults to the MagicDNS name.
+- **home-manager**: a `homeConfigurations` entry for a machine that also has
+  a system config is treated as embedded and never activated on its own.
+- **Overrides**: an optional `jacquard.toml` can live in the *deployments*
+  repo (not the machine source) to override addresses, excluded machines and
+  per-machine policy.
+
+The dotfiles repo fits as it is:
+
+| Machine | Output | Platform |
+|---------|--------|----------|
+| vgkraken | `nixosConfigurations` | nixos |
+| vgnixmini | `nixosConfigurations` | nixos |
+| vgwsl2 | `nixosConfigurations` | nixos-wsl |
+| vgmacbook | `darwinConfigurations` | darwin |
+
+### 11.2 Activation backends
+
+```rust
+trait Activator {
+    fn current(&self, unit: &Unit) -> Result<Option<StorePath>>;
+    fn activate(&self, unit: &Unit, path: &StorePath) -> Result<ActivationReport>;
+    fn rollback(&self, unit: &Unit, to: &StorePath) -> Result<ActivationReport>;
+    fn verify(&self, unit: &Unit) -> Result<Health>;
+}
+```
+
+| Kind | Activate | Rollback source | Runs as |
+|------|----------|-----------------|---------|
+| `nixos` (incl. WSL) | set the system profile, `switch-to-configuration switch` | system profile generations | root |
+| `darwin` | set the system profile, run `activate` | system profile generations | root |
+| `home-manager` | run the generation's `activate` | home-manager generations | the user |
+| `agent` | set `/nix/var/nix/profiles/jacquard/agent`, restart | its profile generations | root |
+| `app` | set `/nix/var/nix/profiles/jacquard/apps/<app>`, relink units, reconcile ingress, (re)start | its profile generations | root, dropping to the app user |
+
+Every unit is a Nix profile, so the machine's own generation history is the
+rollback mechanism.
+
+## 12. Architecture
+
+```
+ GitHub ──webhook (Funnel, /hooks only)──┐          (or polling: no public exposure)
+                                         ▼
+                            ┌──────────────────────────┐   remote builders (tailnet)
+ me ── CLI / dashboard ───▶ │   jacquard controller    │──▶ vgkraken (x86_64-linux)
+   (tailnet identity)       │ trigger → update → eval  │──▶ vgmacbook (aarch64-darwin)
+                            │ → build → gate → release │
+     machine source ──────▶ │ SQLite · binary cache    │
+     deployments source ──▶ └─────────────┬────────────┘
+                                          │ tailnet: long-poll desired state,
+                                          │ substitute closures, report status
+                  ┌───────────────────────┼────────────────────────┐
+                  ▼                       ▼                        ▼
+            agent + app host        agent + app host         agent + app host
+             (nixos / wsl)              (darwin)            (standalone linux)
+```
+
+All three roles are one Rust binary: `jacquard controller`, `jacquard agent`,
+and the CLI (`jacquard`, alias `jqd`).
+
+- **Controller**: runs on one always-on machine. It owns the pipeline,
+  state, cache, API and dashboard.
+- **Agent**: runs on every machine, as its own unit, so it updates itself.
+- **CLI**: runs anywhere on the tailnet, including natively on Windows.
+
+## 13. The pipeline
+
+### 13.1 Triggers
+1. **Machine source changed** (I pushed dotfiles): a release of `system`
+   units.
+2. **Deployments repo changed** (placement, secrets, third-party manifests):
+   a release of the affected `app` units.
+3. **App project changed** (e.g. alfred pushed): Jacquard bumps that input
+   **in the deployments repo's lock**, never in dotfiles. If configured, it
+   first waits for the commit's GitHub checks.
+4. **Scheduled bumps** (e.g. nixpkgs) apply to the **deployments repo
+   only** and default to the stricter `approve` policy.
+
+**Jacquard never writes to the machine source.** It is read-only: each
+`nixosConfigurations.<m>` / `darwinConfigurations.<m>` output is consumed as
+one machine, and updating its inputs is the owner's job (in the dotfiles
+repo, `just update` + push). Jacquard deploys whatever revision is pushed.
+All automatic input bumps happen in the deployments repo, which is a single
+ordinary flake.
+5. **Manual**: `jacquard release`, or from the dashboard.
+
+Changes are detected by polling (the default, needing no exposure) or by a
+Funnel webhook.
+
+### 13.2 Update
+Jacquard works in a clean worktree of the deployments repo. For input bumps
+it runs `nix flake update <input>` and applies the **stage guard**: the diff
+may touch only `flake.lock`, and only that input's node.
+
+How the machine source composes itself internally (dotfiles uses `path:`
+subflakes per platform) is invisible to Jacquard. It only evaluates the
+outputs.
+
+### 13.3 Evaluate and diff
+Jacquard evaluates the plan and compares each unit's `drvPath` with the
+current release. **Affected units are exactly those whose drvPath
+changed.** Evaluation failures are re-checked at the previous release, and
+only new failures block.
+
+### 13.4 Build
+- Affected units build on the controller, dispatched to fleet remote
+  builders by system.
+- If a system's builder is offline, the release is **partial**: those
+  machines wait and the others proceed.
+- Build failures follow the regression-only rule.
+- Outputs are served from a **signed binary cache on the tailnet**.
+
+### 13.5 Gate and release
+- Lock bumps are committed **after** evaluation and build succeed.
+  Jacquard rebases if `main` moved, and abandons the bump on conflict.
+- Then per-machine policy applies:
+  - `auto`: rolls out in waves, and a wave starts only when the previous
+    one is healthy
+  - `approve`: waits in the approval queue, where a newer release
+    supersedes the pending one
+  - `manual`: never moves until told to
+
+### 13.6 Deliver, activate, verify (agent)
+1. The agent long-polls for its desired state, per unit.
+2. It realises paths from the fleet cache, with signatures checked.
+3. It activates in order: `agent`, then `system`, then the `postgres` app
+   if present, then apps in dependency order.
+4. **Connectivity guard**: after a `system` activation it must reach the
+   controller again within `connectivityTimeout`, or it rolls back. A
+   config that breaks the tailnet undoes itself.
+5. **Health**: platform checks, then each app's `health` probe. On failure,
+   that unit is rolled back.
+6. It reports generation, timings, health and a log excerpt.
+
+### 13.7 Offline machines
+Desired state waits until the agent asks. A machine that was asleep for a
+week converges straight to the latest release.
+
+### 13.8 Push mode
+`jacquard deploy <machine> [--unit U] --push` builds locally or on the
+controller. It then copies the closure over Tailscale SSH and runs the same
+activator with the same guard. It is used for bootstrap, recovery and
+controller-less use.
+
+## 14. Rollback
+
+| Scope | Mechanism |
+|-------|-----------|
+| **One unit** on one machine (e.g. `vgnixmini:app:alfred`) | reactivate its previous generation (instant, no build) |
+| **A release** | mark an older release as desired; agents converge |
+| **One input** (e.g. alfred's code, fleet-wide) | lock splicing: restore that input's previous locked node in the deployments repo and run it through the pipeline |
+
+Rollbacks are releases: audited, gated, verified.
+
+## 15. Tailscale integration
+
+- **Agent identity**: the controller asks tailscaled who is connecting
+  (LocalAPI `WhoIs`) to get the node name and tags, which must match the
+  plan. There are no agent tokens.
+- **People**: the dashboard and API are behind `tailscale serve`, which
+  identifies the tailnet user. An admin list replaces any OAuth proxy.
+- **Transport**: MagicDNS names everywhere. Everything talks over the tailnet
+  only, and Tailscale SSH is used for push mode and bootstrap.
+- **App ingress**: each machine's routes are reconciled by the agent through
+  the LocalAPI serve config.
+  - `tailnet` routes use **Tailscale Services** (`svc:<host>` →
+    `https://<host>.<tailnet>.ts.net`), falling back to paths on the machine
+    name.
+  - `public` routes use Funnel.
+  - Ingress is part of the app unit, so it deploys and rolls back with the
+    app.
+- **App-to-app across machines**: `app` needs resolve to tailnet URLs, with
+  access governed by tailnet policy.
+- **Webhooks**: optionally only `/hooks/github` is exposed through Funnel,
+  with an HMAC check.
+- **Discovery and enrollment**:
+  - `jacquard machines discover` lists tailnet devices that aren't in the
+    fleet.
+  - `jacquard enroll <device>`:
+    1. Connects over Tailscale SSH and installs Nix if needed.
+    2. Collects facts: system, platform, host key, capabilities, hardware
+       config.
+    3. Writes the host key and capabilities to the deployments repo's
+       `machines.toml`.
+    4. For the machine source, prints the snippet to add. It never edits
+       dotfiles.
+    5. Installs the Jacquard layer (§10.2).
+- **Fleet health**: the dashboard shows online/last seen, Tailscale version,
+  node key expiry warnings, and tag/role mismatches.
+- **Builders and cache** are addressed by MagicDNS and protected by tailnet
+  policy.
+
+## 16. Security model
+
+- **Git is the authority.** Only committed revisions of the sources are
+  deployed.
+- **Closures are signed** by the fleet cache key, and agents trust only that
+  cache.
+- **Secrets**: the controller never decrypts. Secrets live encrypted in the
+  deployments repo, and each agent decrypts only what its machine is a
+  recipient of, onto tmpfs.
+- **App isolation**:
+  - native services run as dynamic users with a read-only system and
+    loopback-only binds
+  - containers get only their state directory and secrets
+  - no app binds a routable interface
+- **Typed actions only**:
+  - the dashboard/API offer release, approve, rollback, restart app, re-run
+    health, and logs of *declared* units
+  - no free-form commands; processes are spawned with argv arrays and never
+    through shell strings
+  - deny by default
+  - every action has a timeout and cancellation, and locks release on
+    cancel
+- **No passwords.** The agent runs as root and drops privileges per unit.
+  Nothing pipes to `sudo`.
+- **Git credentials**: a deploy key with write access to the deployments
+  repo only. The machine source is read-only for Jacquard, and private
+  inputs are fetched with a read-only token.
+
+## 17. State, API, observability
+
+- **SQLite** on the controller: releases, units, machine status, approvals,
+  an append-only audit log, health history. It can be rebuilt from git and
+  agent reports.
+- **API**: HTTP + SSE, defined in a Weft schema (`schema/jacquard.weft`).
+  Types are hand-written behind one crate until Weft's service layer lands.
+- **Dashboard** (tailnet-only), a TypeScript SPA embedded in the binary:
+  - fleet grid, with units per machine, current vs desired, health
+  - releases with diffs (inputs, units affected, closure delta)
+  - approvals
+  - audit log
+  - app detail: routes, needs, logs
+- **Notifications**: optional ntfy or webhook sinks.
+
+## 18. CLI
+
+| Command | Purpose |
+|---------|---------|
+| `jacquard status` | fleet and units at a glance |
+| `jacquard plan [--rev …]` | evaluate; show the diff vs the current release |
+| `jacquard release [--input I]` | trigger a release, optionally bumping one input |
+| `jacquard approve <release> [machine…]` | approve pending deploys |
+| `jacquard rollback <machine>[:<unit>] \| --input I \| --release R` | the rollback scopes |
+| `jacquard deploy <machine> [--unit U] --push` | push mode |
+| `jacquard logs <machine> [unit]` | activation and app logs |
+| `jacquard place <app> <machine>` | edit `placement.toml` |
+| `jacquard check [path]` | validate a manifest (or the whole deployments repo) |
+| `jacquard dev [app]` | run a project's manifest locally |
+| `jacquard machines discover` / `enroll <device>` | tailnet discovery and enrollment |
+| `jacquard drift` | active vs desired generations; missing Jacquard layer |
+| `jacquard controller` / `agent` | the daemons |
+
+## 19. Implementation
+
+```
+jacquard/
+  crates/
+    jacquard-plan        plan schema, validation, diffing
+    jacquard-nix         eval/build/copy wrappers; flake.lock read/edit/splice
+    jacquard-git         worktrees, commits, rebase-or-abort
+    jacquard-tailscale   LocalAPI (WhoIs, serve config, Services), Tailscale API
+    jacquard-activate    activators (§11.2), app host, ingress reconciliation
+    jacquard-secrets     age decryption on the agent
+    jacquard-dev         local runner for `jacquard dev`
+    jacquard-api         API types (hand-written → Weft-generated)
+    jacquard-controller  pipeline, state, HTTP/SSE, cache
+    jacquard-agent       poll loop, activation, guard, health, reporting
+    jacquard             the binary (clap)
+  web/                   dashboard (TypeScript, Vite), embedded
+  nix/
+    lib/                 mkDeployments, manifest schema + validation, placeholder resolution,
+                         port allocation against jacquard.lock, machine-source default derivation
+    renderers/           systemd, launchd, container (image from closure), compose, dev
+    modules/             layer (agent + app host) for nixos; controller for nixos
+  schema/jacquard.weft
+  flake.nix              inputs: nixpkgs, crane
+```
+
+- **Dependencies**: Jacquard's flake takes only `nixpkgs` and `crane`. The
+  deployments repo depends on Jacquard; Jacquard depends on nothing of
+  mine. App projects depend on nothing.
+- **One implementation per concern**:
+  - manifest and wiring logic lives in `nix/lib` only
+  - activation lives in `jacquard-activate` only
+  - the lock and flake logic lives in `jacquard-nix` only
+- **Testing**:
+  - pure tests: plan diffing, lock splicing, port allocation, placeholder
+    resolution (`nix eval` tests)
+  - golden tests: renderer output per target
+  - NixOS VM tests: activation, connectivity-guard and health rollback, the
+    app host, container and compose runtimes
+  - end-to-end: a controller plus agents on a headscale test tailnet
+  - a fixture that mirrors the dotfiles layout (root flake composing
+    per-platform `path:` subflakes), proving it deploys without any changes
+
+## 20. What carries over
+
+| From | Idea | Action |
+|------|------|--------|
+| Loom `cd.py` | bump pipeline, stage guard, regression-only validation, reset-on-push-failure | **Port**, applied to the deployments repo |
+| Loom | lock splicing rollback | **Port** |
+| Loom | approvals with supersession, audit log | **Port the model** to SQLite |
+| Loom `deploy.yml` | deploy the validated revision; per-host policy | **Port the rules** |
+| Loom | command registry + safety tiers | **Keep**: typed actions, deny by default |
+| Loom `github_app.py` | credential broker | **Simplify** to a deploy key; GitHub App optional |
+| Silk | typed provisions, resolved by the platform | **Keep** as `needs` |
+| Silk | endpoint declared once, resolved per context | **Keep** as endpoints + placeholders |
+| Silk | eval-time validation, dependency ordering | **Keep** in `nix/lib` |
+| Silk | health declared once, rendered per target | **Keep** |
+| Silk | Nix-built images | **Keep** as the `container` runtime, now a placement choice |
+| Silk | profiles, scopes, deployment modes, 13 provision types, gateway, compose generation, access groups | **Drop** |
+| Loom | `mkHostModule`, `/etc/loom` contracts, nginx + oauth2-proxy, HTML in strings, SSH-from-CI | **Replace** / **Drop** |
+
+## 21. Roadmap
+
+| Milestone | Outcome |
+|-----------|---------|
+| **M0 Scaffold** | workspace, flake, CI, `justfile` |
+| **M1 Push deploys** | machine-source default derivation, `nixos`/`darwin`/`home-manager` activators, the Jacquard layer via `extendModules`, `jacquard deploy --push` with connectivity guard. Deploys the dotfiles repo to all four machines from one CLI. |
+| **M2 Agents** | controller, polling releases, agent unit, long-poll delivery, signed cache, health + auto-rollback, offline convergence |
+| **M3 Apps (native)** | manifest schema + `jacquard check`, deployments repo + `mkDeployments`, port lock, systemd + launchd renderers, app host, secrets, `local`/`tailnet` ingress via Tailscale Services, `jacquard dev`. First app: alfred on vgnixmini. |
+| **M4 Input bumps** | app-input and scheduled bumps in the deployments repo, regression gating, approvals, waves |
+| **M5 Containers & needs** | `container` (image from closure), `image`, `compose` runtimes; built-in Postgres; devices; backups |
+| **M6 Dashboard** | API, TS dashboard, typed actions |
+| **M7 Rollback & tailnet** | lock-splice rollback, release rollback, discovery, enrollment, public/Funnel routes, key-expiry warnings |
+| **M8 Hardening** | headscale end-to-end suite, notifications, Weft-generated API |
+
+## 22. Open questions
+
+1. **Controller host.** vgnixmini, if it stays on. Otherwise a Raspberry Pi or
+   VPS on the tailnet. Push mode works without one.
+2. **`extendModules` on nix-darwin.** Verify whether `darwinSystem` exposes
+   it. Plist coexistence (§10.2) is the fallback either way.
+3. **Container engine.** podman (proposed: daemonless, systemd-friendly),
+   docker when a machine already has it, or both.
+4. **Tailscale Services availability** on my tailnet plan. The path-based
+   fallback covers it otherwise.
+5. **Postgres major-version upgrades** for the built-in instance: dump and
+   restore by Jacquard, or manual?
+6. **LAN exposure** for devices not on the tailnet: add a `lan` exposure
+   level through a small Caddy ingress later?
+7. **Tailscale on vgwsl2**: run its own `tailscaled` as a separate node
+   (proposed), since Tailscale SSH doesn't run on the Windows host.
+8. **darwin builds** when the Mac is offline: queue (proposed), or build on
+   the Mac itself at activation.
