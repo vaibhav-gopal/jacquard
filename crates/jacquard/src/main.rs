@@ -25,9 +25,12 @@ enum Command {
     /// Deploy one machine: build, copy over SSH, activate with the
     /// connectivity guard.
     Deploy(commands::deploy::DeployArgs),
+    /// The controller daemon: polls the machine source, creates releases,
+    /// serves agents.
+    Controller(commands::controller::ControllerArgs),
     /// The per-machine agent daemon (run by the Jacquard layer).
     #[command(hide = true)]
-    Agent,
+    Agent(commands::agent::AgentArgs),
 }
 
 fn main() -> ExitCode {
@@ -35,7 +38,8 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Command::Plan(args) => commands::plan::run(args),
         Command::Deploy(args) => commands::deploy::run(args),
-        Command::Agent => commands::agent::run(),
+        Command::Controller(args) => commands::controller::run(args),
+        Command::Agent(args) => commands::agent::run(args),
     };
     result.unwrap_or_else(|e| {
         eprintln!("error: {e}");
@@ -107,5 +111,49 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push"]).is_err());
         assert!(Cli::try_parse_from(["jacquard", "agent"]).is_ok());
+    }
+
+    #[test]
+    fn parses_controller_and_agent() {
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "controller",
+            "--allow",
+            "box=10.0.0.2",
+            "--listen",
+            "127.0.0.1:1",
+        ])
+        .unwrap();
+        let Command::Controller(args) = cli.command else {
+            panic!("expected controller");
+        };
+        assert!(args.action.is_none());
+        assert_eq!(args.serve.allow, ["box=10.0.0.2"]);
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "controller",
+            "release",
+            "--store-path",
+            "box=/nix/store/a",
+        ])
+        .unwrap();
+        let Command::Controller(args) = cli.command else {
+            panic!("expected controller");
+        };
+        assert!(args.action.is_some());
+        assert!(Cli::try_parse_from(["jacquard", "controller", "release"]).is_err());
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "agent",
+            "--controller",
+            "http://c:7840",
+            "--guard-timeout",
+            "30",
+        ])
+        .unwrap();
+        let Command::Agent(args) = cli.command else {
+            panic!("expected agent");
+        };
+        assert_eq!(args.guard_timeout, Some(30));
     }
 }

@@ -1,6 +1,7 @@
 //! One module per CLI command (DESIGN.md §18).
 
 pub(crate) mod agent;
+pub(crate) mod controller;
 pub(crate) mod deploy;
 pub(crate) mod plan;
 

@@ -87,7 +87,9 @@ const CURRENT: &str = "/nix/store/CURRENT";
 
 pub(crate) fn run(args: &DeployArgs) -> Result<ExitCode> {
     if !args.push {
-        return Err("only push deploys exist so far: pass --push (agents arrive in M2)".into());
+        return Err(
+            "pass --push (pull deploys go through `jacquard controller` and the agents)".into(),
+        );
     }
     if cfg!(windows) {
         return Err(
