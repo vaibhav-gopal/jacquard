@@ -19,6 +19,7 @@ jacquard-controller.workspace = true
 jacquard-nix.workspace = true
 jacquard-plan.workspace = true
 jacquard-tailscale.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

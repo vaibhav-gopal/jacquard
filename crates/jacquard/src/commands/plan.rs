@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use jacquard_nix::{MachineSource, Nix};
+use jacquard_nix::{Deployments, MachineSource, Nix, merge_apps};
 use jacquard_plan::render_table;
 
 use super::Result;
@@ -22,6 +22,11 @@ pub(crate) struct PlanArgs {
     /// Machine source flake, e.g. `github:vaibhav-gopal/dotfiles?dir=nix`.
     #[arg(long, value_name = "FLAKEREF")]
     pub(crate) machines: String,
+
+    /// Deployments repo flake (e.g. `github:vaibhav-gopal/vg-deployments`):
+    /// adds each machine's `app:<name>` units.
+    #[arg(long, value_name = "FLAKEREF")]
+    pub(crate) deployments: Option<String>,
 
     /// Print the plan as JSON (schema 2) instead of a table.
     #[arg(long)]
@@ -75,12 +80,19 @@ pub(crate) fn run(args: &PlanArgs) -> Result<ExitCode> {
     };
 
     let nix = Nix::default().with_timeout(Duration::from_secs(args.timeout));
-    let eval = MachineSource::new(nix, lib_flake)
+    let mut eval = MachineSource::new(nix.clone(), lib_flake)
         .overrides(&overrides)
         .layered(args.layered)
         .jobs(args.jobs)
         .evaluate(&args.machines)
         .map_err(|e| format!("evaluating {}: {}", args.machines, e.detail()))?;
+    if let Some(d) = &args.deployments {
+        let (locked, units) = Deployments::new(nix)
+            .units(d)
+            .map_err(|e| format!("evaluating {d}: {}", e.detail()))?;
+        let failures = merge_apps(&mut eval.plan, locked, units);
+        eval.failures.extend(failures);
+    }
 
     if args.json {
         println!("{}", eval.plan.to_json_pretty()?);
@@ -110,6 +122,7 @@ mod tests {
     fn windows_points_at_wsl() {
         let args = PlanArgs {
             machines: "github:a/b".into(),
+            deployments: None,
             json: false,
             overrides: None,
             layered: false,

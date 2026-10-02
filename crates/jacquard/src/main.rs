@@ -25,6 +25,11 @@ enum Command {
     /// Deploy one machine: build, copy over SSH, activate with the
     /// connectivity guard.
     Deploy(commands::deploy::DeployArgs),
+    /// Validate app manifests and/or a deployments repo; `--fix-lock`
+    /// assigns ports in `jacquard.lock`.
+    Check(commands::check::CheckArgs),
+    /// Run a project's app manifest locally.
+    Dev(commands::dev::DevArgs),
     /// The controller daemon: polls the machine source, creates releases,
     /// serves agents.
     Controller(commands::controller::ControllerArgs),
@@ -38,6 +43,8 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Command::Plan(args) => commands::plan::run(args),
         Command::Deploy(args) => commands::deploy::run(args),
+        Command::Check(args) => commands::check::run(args),
+        Command::Dev(args) => commands::dev::run(args),
         Command::Controller(args) => commands::controller::run(args),
         Command::Agent(args) => commands::agent::run(args),
     };
@@ -111,6 +118,64 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push"]).is_err());
         assert!(Cli::try_parse_from(["jacquard", "agent"]).is_ok());
+    }
+
+    #[test]
+    fn parses_app_commands() {
+        let cli = Cli::try_parse_from(["jacquard", "check", "examples/deployments", "--fix-lock"])
+            .unwrap();
+        let Command::Check(args) = cli.command else {
+            panic!("expected check");
+        };
+        assert!(args.fix_lock);
+        let cli =
+            Cli::try_parse_from(["jacquard", "dev", "hello", "--with", "a=http://x"]).unwrap();
+        let Command::Dev(args) = cli.command else {
+            panic!("expected dev");
+        };
+        assert_eq!(args.with, ["a=http://x"]);
+        // App deploys: a prebuilt app closure, or a rollback.
+        for ok in [
+            &[
+                "deploy",
+                "m",
+                "--push",
+                "--unit",
+                "app:hello",
+                "--store-path",
+                "/nix/store/a",
+            ][..],
+            &["deploy", "m", "--push", "--unit", "app:hello", "--rollback"],
+            &[
+                "deploy",
+                "m",
+                "--push",
+                "--machines",
+                "x",
+                "--deployments",
+                "y",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(std::iter::once("jacquard").chain(ok.iter().copied())).is_ok(),
+                "{ok:?}"
+            );
+        }
+        assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push", "--rollback"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "jacquard",
+                "deploy",
+                "m",
+                "--push",
+                "--unit",
+                "app:a",
+                "--rollback",
+                "--machines",
+                "x"
+            ])
+            .is_err()
+        );
     }
 
     #[test]

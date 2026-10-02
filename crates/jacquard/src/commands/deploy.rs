@@ -5,8 +5,11 @@
 //! 2. `nix build` each activatable unit.
 //! 3. `nix copy --to ssh-ng://<dest>`.
 //! 4. Activate remotely: `system` units of kind nixos behind the guard
-//!    (§13.6); darwin and home-manager units directly.
+//!    (§13.6); darwin and home-manager units directly; `app` units, then
+//!    their health probes, rolling back on failure.
 //! 5. Print a summary. Exit 0 only if every unit is active.
+//!
+//! `--unit app:<name> --rollback` reactivates an app's previous generation.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -14,10 +17,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jacquard_activate::guard::{self, Guard, GuardOptions, Outcome};
 use jacquard_activate::{
-    ActivateError, Darwin, Health, HomeManager, Nixos, Ssh, StorePath, activator_for,
+    ActivateError, Activator, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
+    activator_for,
 };
-use jacquard_nix::{MachineSource, Nix};
-use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Unit, UnitSpec};
+use jacquard_nix::{Deployments, MachineSource, Nix};
+use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Runtime, Unit, UnitSpec};
 
 use super::Result;
 use crate::lib_flake;
@@ -33,16 +37,33 @@ pub(crate) struct DeployArgs {
     pub(crate) push: bool,
 
     /// Machine source flake, e.g. `github:vaibhav-gopal/dotfiles?dir=nix`.
-    #[arg(long, value_name = "FLAKEREF", required_unless_present = "store_path")]
+    #[arg(
+        long,
+        value_name = "FLAKEREF",
+        required_unless_present_any = ["store_path", "rollback"]
+    )]
     pub(crate) machines: Option<String>,
+
+    /// Deployments repo flake: also deploy the machine's `app:<name>` units.
+    #[arg(long, value_name = "FLAKEREF", conflicts_with = "store_path")]
+    pub(crate) deployments: Option<String>,
+
+    /// Deploy only this unit (`system`, `home[:<user>]`, `app:<name>`).
+    #[arg(long, value_name = "UNIT")]
+    pub(crate) unit: Option<String>,
+
+    /// Roll `--unit app:<name>` back to its previous generation (no build).
+    #[arg(long, requires = "unit", conflicts_with_all = ["store_path", "machines", "deployments"])]
+    pub(crate) rollback: bool,
 
     /// SSH destination `[user@]host` [default: `root@<address>`, or
     /// `<user>@<address>` for home-manager units].
     #[arg(long, value_name = "DEST")]
     pub(crate) target: Option<String>,
 
-    /// Deploy this prebuilt NixOS system closure as the machine's `system`
-    /// unit instead of evaluating and building one (bootstrap, recovery).
+    /// Deploy this prebuilt closure instead of evaluating and building:
+    /// the machine's NixOS `system` unit, or `--unit app:<name>` (bootstrap,
+    /// recovery, tests).
     #[arg(long, value_name = "PATH", conflicts_with = "machines")]
     pub(crate) store_path: Option<String>,
 
@@ -98,6 +119,9 @@ pub(crate) fn run(args: &DeployArgs) -> Result<ExitCode> {
                 .into(),
         );
     }
+    if args.rollback {
+        return rollback_app(args);
+    }
     let nix = Nix::default().with_timeout(Duration::from_secs(args.timeout));
     let (machine, source_ref) = resolve_machine(args, &nix)?;
     let jobs = jobs(args, &machine)?;
@@ -142,17 +166,26 @@ pub(crate) fn run(args: &DeployArgs) -> Result<ExitCode> {
 fn resolve_machine(args: &DeployArgs, nix: &Nix) -> Result<(Machine, Option<String>)> {
     if let Some(path) = &args.store_path {
         let path = StorePath::new(path.as_str())?;
+        let unit = match args.unit.as_deref() {
+            Some(id) if id.starts_with("app:") => app_unit(id, Some(path.to_string()))?,
+            None | Some("system") => Unit {
+                id: "system".into(),
+                drv_path: None,
+                attr: Some(path.to_string()),
+                spec: UnitSpec::Nixos { layered: false },
+            },
+            Some(other) => {
+                return Err(
+                    format!("--store-path deploys `system` or `app:<name>`, not {other}").into(),
+                );
+            }
+        };
         return Ok((
             Machine {
                 platform: Platform::Nixos,
                 system: String::new(),
                 address: args.machine.clone(),
-                units: vec![Unit {
-                    id: "system".into(),
-                    drv_path: None,
-                    attr: Some(path.to_string()),
-                    spec: UnitSpec::Nixos { layered: false },
-                }],
+                units: vec![unit],
                 policy: Policy::default(),
             },
             None,
@@ -164,11 +197,70 @@ fn resolve_machine(args: &DeployArgs, nix: &Nix) -> Result<(Machine, Option<Stri
         .clone()
         .or_else(lib_flake::default_lib_flake)
         .ok_or("can't locate Jacquard's Nix library; pass --jacquard-flake <FLAKEREF>")?;
-    let (locked, machine) = MachineSource::new(nix.clone(), lib_flake)
+    let (locked, mut machine) = MachineSource::new(nix.clone(), lib_flake)
         .layered(true)
         .evaluate_machine(flakeref, &args.machine)
         .map_err(|e| format!("evaluating {}: {}", args.machine, e.detail()))?;
+    if let Some(d) = &args.deployments {
+        let (_, mut units) = Deployments::new(nix.clone())
+            .units(d)
+            .map_err(|e| format!("evaluating {d}: {}", e.detail()))?;
+        machine
+            .units
+            .extend(units.shift_remove(&args.machine).unwrap_or_default());
+    }
     Ok((machine, Some(locked)))
+}
+
+/// An `app:<name>` unit with no plan entry behind it (`--store-path`,
+/// `--rollback`).
+fn app_unit(id: &str, attr: Option<String>) -> Result<Unit> {
+    let unit = Unit {
+        id: id.to_owned(),
+        drv_path: None,
+        attr,
+        spec: UnitSpec::App {
+            runtime: Runtime::Native,
+            health: Vec::new(),
+            routes: Vec::new(),
+        },
+    };
+    App::name(&unit)?;
+    Ok(unit)
+}
+
+/// `--unit app:<name> --rollback`: the profile's previous generation.
+fn rollback_app(args: &DeployArgs) -> Result<ExitCode> {
+    let id = args
+        .unit
+        .as_deref()
+        .ok_or("--rollback needs --unit app:<name>")?;
+    if !id.starts_with("app:") {
+        return Err("--rollback is for app units (`--unit app:<name>`)".into());
+    }
+    let unit = app_unit(id, None)?;
+    let dest = args
+        .target
+        .clone()
+        .unwrap_or_else(|| format!("root@{}", args.machine));
+    let ssh = Ssh::new(dest.as_str())?;
+    let app = App::new(&ssh, Duration::from_secs(args.timeout));
+    println!("jacquard deploy {} --rollback", args.machine);
+    println!("  {id} (app) → {dest}");
+    let before = app.current(&unit)?;
+    let report = app.rollback_generation(&unit)?;
+    println!("    previous  {}", show(before.as_ref()));
+    println!("    path      {}", report.path);
+    Ok(match app.verify(&unit)? {
+        Health::Healthy => {
+            println!("    health    ok");
+            ExitCode::SUCCESS
+        }
+        Health::Unhealthy(why) => {
+            println!("    health    FAILED: {why}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
@@ -177,9 +269,13 @@ fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
     for unit in &machine.units {
         let activatable = matches!(
             unit.spec,
-            UnitSpec::Nixos { .. } | UnitSpec::Darwin {} | UnitSpec::HomeManager { .. }
+            UnitSpec::Nixos { .. }
+                | UnitSpec::Darwin {}
+                | UnitSpec::HomeManager { .. }
+                | UnitSpec::App { .. }
         ) && !unit.is_embedded();
-        if !activatable {
+        let selected = args.unit.as_deref().is_none_or(|id| id == unit.id);
+        if !activatable || !selected {
             continue;
         }
         let source = match (&prebuilt, &unit.drv_path) {
@@ -202,7 +298,11 @@ fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
         });
     }
     if jobs.is_empty() {
-        return Err(format!("{} has no units to deploy", args.machine).into());
+        return Err(match &args.unit {
+            Some(id) => format!("{} has no unit {id} to deploy", args.machine),
+            None => format!("{} has no units to deploy", args.machine),
+        }
+        .into());
     }
     Ok(jobs)
 }
@@ -247,6 +347,10 @@ fn deploy(
 
     let step_timeout = Duration::from_secs(timeout);
     let activator = activator_for(&job.unit, &ssh, step_timeout)?;
+    if matches!(job.unit.spec, UnitSpec::App { .. }) {
+        let ok = deploy_app(activator.as_ref(), &job.unit, &path, policy, &mut lines)?;
+        return Ok((ok, lines));
+    }
     if !is_guarded(&job.unit) {
         let previous = activator.current(&job.unit)?;
         let report = activator.activate(&job.unit, &path)?;
@@ -273,6 +377,45 @@ fn deploy(
     let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
     let ok = summarize(&outcome, &mut lines);
     Ok((ok, lines))
+}
+
+/// Activate an app, verify its health, roll back on failure (as the agent
+/// does). Returns whether the new generation is active and healthy.
+fn deploy_app(
+    activator: &dyn Activator,
+    unit: &Unit,
+    path: &StorePath,
+    policy: &Policy,
+    lines: &mut Vec<String>,
+) -> Result<bool> {
+    let previous = activator.current(unit)?;
+    lines.push(format!("previous  {}", show(previous.as_ref())));
+    let health = match activator.activate(unit, path) {
+        Ok(report) => {
+            lines.push(format!(
+                "result    activated in {:.1}s",
+                report.elapsed.as_secs_f64()
+            ));
+            activator.verify(unit)?
+        }
+        Err(e) => Health::Unhealthy(format!("activation failed: {e}")),
+    };
+    let why = match health {
+        Health::Healthy => {
+            lines.push("health    ok".into());
+            return Ok(true);
+        }
+        Health::Unhealthy(why) => why,
+    };
+    lines.push(format!("health    FAILED: {why}"));
+    match previous {
+        Some(prev) if policy.rollback == RollbackPolicy::OnFailure => {
+            activator.rollback(unit, &prev)?;
+            lines.push(format!("rollback  ROLLED BACK to {prev}"));
+        }
+        _ => lines.push("rollback  none".into()),
+    }
+    Ok(false)
 }
 
 fn show(p: Option<&StorePath>) -> String {
@@ -359,6 +502,15 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
     let steps = match &job.unit.spec {
         UnitSpec::Nixos { .. } => Nixos::activate_commands(&path),
         UnitSpec::Darwin {} => Darwin::activate_commands(&path),
+        // The full sequence depends on both generations' meta.json; show
+        // the profile step (App::activate_commands has the rest).
+        UnitSpec::App { .. } => vec![vec![
+            "nix-env".into(),
+            "-p".into(),
+            App::profile(App::name(&job.unit)?),
+            "--set".into(),
+            path.to_string(),
+        ]],
         _ => HomeManager::activate_commands(&path),
     };
     if is_guarded(&job.unit) {
