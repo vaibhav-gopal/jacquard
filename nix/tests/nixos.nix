@@ -38,6 +38,14 @@ let
   machines = jacquardLib.machinesFromFlake { inherit flake; };
   boxUnit = builtins.head machines.box.units;
 
+  # The real layer module, with a stand-in package so this stays an eval.
+  layer = {
+    imports = [ ../modules/layer.nix ];
+    services.jacquard.package = pkgs.hello;
+  };
+  layeredBox = builtins.head (jacquardLib.machinesFromFlake { inherit flake layer; }).box.units;
+  layeredCfg = (flake.nixosConfigurations.box.extendModules { modules = [ layer ]; }).config;
+
   tests = {
     platforms = {
       expr = {
@@ -68,6 +76,23 @@ let
       expected = {
         store = true;
         drv = true;
+      };
+    };
+
+    layered_unit = {
+      expr = {
+        inherit (layeredBox) layered;
+        changed = layeredBox.drvPath != boxUnit.drvPath;
+        isLayeredToplevel = layeredBox.drvPath == layeredCfg.system.build.toplevel.drvPath;
+        agent = layeredCfg.systemd.services.jacquard-agent.serviceConfig.ExecStart;
+        apphost = layeredCfg.systemd.services.jacquard-apphost.serviceConfig.Type;
+      };
+      expected = {
+        layered = true;
+        changed = true;
+        isLayeredToplevel = true;
+        agent = "${pkgs.hello}/bin/hello agent";
+        apphost = "oneshot";
       };
     };
 

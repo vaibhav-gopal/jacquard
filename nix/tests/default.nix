@@ -13,8 +13,17 @@ let
       name,
       system ? "x86_64-linux",
       wsl ? null,
-    }:
+    }@args:
     {
+      # Stand-in for extendModules: records that a module was composed in.
+      extendModules =
+        { modules }:
+        fakeSystem (
+          args
+          // {
+            name = "${name}-layered${toString (builtins.length modules)}";
+          }
+        );
       pkgs.stdenv.hostPlatform.system = system;
       config = {
         system.build.toplevel.drvPath = "/nix/store/0000-${name}-system.drv";
@@ -258,6 +267,34 @@ let
         })
       );
       expected = true;
+    };
+
+    # Only nixos system units get the layer; darwin (launchd plists, M2)
+    # and home units are untouched.
+    layered = {
+      expr =
+        let
+          ms = machinesFromFlake {
+            inherit flake;
+            layer = { };
+          };
+        in
+        {
+          box = builtins.head ms.box.units;
+          macDrv = (builtins.head ms.mac.units).drvPath;
+          piDrv = (builtins.head ms.pi.units).drvPath;
+        };
+      expected = {
+        box = {
+          id = "system";
+          kind = "nixos";
+          attr = "nixosConfigurations.box.config.system.build.toplevel";
+          drvPath = "/nix/store/0000-box-layered1-system.drv";
+          layered = true;
+        };
+        macDrv = "/nix/store/0000-mac-system.drv";
+        piDrv = "/nix/store/0000-pi-home.drv";
+      };
     };
 
     empty_flake = {

@@ -67,6 +67,10 @@ let
       # { machines.<m> = { address?; exclude? = bool; policy? = { … }; }; }
       # The deployments repo's jacquard.toml feeds this (DESIGN.md §6).
       overrides ? { },
+      # A NixOS module (normally jacquard.nixosModules.layer) composed onto
+      # every nixos system unit with extendModules (DESIGN.md §10.2); the
+      # unit is then `layered = true`. null leaves configurations as they are.
+      layer ? null,
     }:
     let
       nixos = flake.nixosConfigurations or { };
@@ -100,8 +104,13 @@ let
           policy = o.policy or { };
         };
 
+      layered = kind: layer != null && kind == "nixos";
+
       systemUnit =
-        output: kind: name: cfg:
+        output: kind: name: cfg0:
+        let
+          cfg = if layered kind then cfg0.extendModules { modules = [ layer ]; } else cfg0;
+        in
         {
           id = "system";
           inherit kind;
@@ -115,7 +124,7 @@ let
           ];
           drvPath = cfg.config.system.build.toplevel.drvPath;
         }
-        // optionalAttrs (kind == "nixos") { layered = false; };
+        // optionalAttrs (kind == "nixos") { layered = layered kind; };
 
       homeAttr =
         h:

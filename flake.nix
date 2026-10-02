@@ -30,14 +30,18 @@
               || builtins.match ".*/crates/.*\\.nix" path != null
               || builtins.match ".*/crates/.*/tests/fixtures(/.*)?" path != null;
           };
-          # The flake as seen by `builtins.getFlake`, minus the Rust code:
-          # the binary evaluates Jacquard's Nix library from here.
+          # The flake as seen by `builtins.getFlake`: the binary evaluates
+          # Jacquard's Nix library from here. It includes the Rust sources
+          # because `nixosModules.layer` installs this same Jacquard package.
           libFlake = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
               ./flake.nix
               ./flake.lock
               ./nix
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
             ];
           };
           commonArgs = {
@@ -72,6 +76,17 @@
       # default derivation (DESIGN.md §10.3, §11.1). Takes only nixpkgs' lib.
       lib = import ./nix/lib { inherit (nixpkgs) lib; };
 
+      # The Jacquard layer (agent + app host), composed onto machine-source
+      # NixOS configurations with extendModules (DESIGN.md §10.2).
+      nixosModules.layer =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/modules/layer.nix ];
+          services.jacquard.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
       packages = forAllSystems (pkgs: {
         default = (mkJacquard pkgs).jacquard;
       });
@@ -92,6 +107,7 @@
             jacquardLib = self.lib;
           };
         }
+
       );
 
       devShells = forAllSystems (pkgs: {
