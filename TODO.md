@@ -34,18 +34,19 @@ dotfiles repo is never modified**; Jacquard adapts to it.
 - [ ] Fixture mirroring the dotfiles layout (root composing `path:` subflakes) deploys unchanged
 
 ## M3 — Apps (native)
-- [ ] Manifest schema v1 in `nix/lib` (types + validation), placeholder resolution
-- [ ] `jacquard check` (evaluates the same library; no Rust re-implementation)
-- [ ] `mkDeployments`: placement.toml, machines.toml, third-party `apps/`, optional jacquard.toml
-- [ ] Port allocation + `jacquard.lock` (stable, never renumbers)
-- [ ] Renderers: systemd (hardened, loopback-only), launchd
-- [ ] `app` activator + app host linking units into `/run/systemd/system`
-- [ ] Secrets: `jacquard-secrets` decrypts per machine to `/run/jacquard/secrets/<app>/`; `{needs.x.value}` wrapper
-- [ ] Ingress: `local` + `tailnet` via Tailscale Services, path fallback for `prefix = "supported"`
-- [ ] `app` needs: loopback on same machine, tailnet URL otherwise; startup ordering
-- [ ] `jacquard dev` (ports, `./.jacquard/state`, dev secrets, `--with`)
-- [ ] `jacquard place`
-- [ ] Platform checks at placement (DESIGN.md §4.2): manifest `platforms`, no containers on macOS, builder availability per system
+- [x] Manifest schema v1 in `nix/lib` (validation function), placeholder resolution
+- [x] `jacquard check` (evaluates the same library; no Rust re-implementation)
+- [x] `mkDeployments`: placement.toml, machines.toml, third-party `apps/` (jacquard.toml stays `plan --overrides`)
+- [x] Port allocation + `jacquard.lock` (stable, never renumbers; `jacquard check --fix-lock`)
+- [x] Renderers: systemd (hardened, loopback-only, timers), launchd (pure-eval only), dev
+- [x] `app` activator + app host linking units into `/run/systemd/system` (VM test `checks.x86_64-linux.app-deploy`)
+- [x] Secrets: decrypted per machine to `/run/jacquard/secrets/<app>/` with the `age` CLI (no `jacquard-secrets` crate), `LoadCredential=`; `{needs.x.value}` wrapper (env only)
+- [ ] Ingress: `local` + `tailnet` via Tailscale Services, path fallback for `prefix = "supported"` — rendered + `TailscaleServe` reconcile done (VM test uses a fake `tailscale`); untested against a real tailscaled
+- [x] `app` needs: loopback on same machine, tailnet URL otherwise; startup ordering
+- [x] `jacquard dev` (ports, `./.jacquard/state`, dev secrets, `--with`)
+- [ ] `jacquard place` (skipped: `check --fix-lock` writes the lock)
+- [ ] Platform checks at placement (DESIGN.md §4.2): manifest `platforms` and non-native runtimes done; builder availability per system left
+- [ ] Controller polls the deployments source (plan/deploy take `--deployments`)
 - [ ] App deploys on a non-NixOS systemd Linux machine with only Nix + agent (enroll installs Nix)
 - [ ] Create the `vg-deployments` repo (`C:\vg-workspace\projects\vg-deployments`, github `vaibhav-gopal/vg-deployments`); add a manifest to alfred; deploy alfred to vgnixmini
 

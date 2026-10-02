@@ -481,6 +481,38 @@ evaluation time: ports come from `jacquard.lock`, and secrets are file paths.
 The only exception is `{needs.<n>.value}`, which a wrapper reads at process
 start.
 
+### 10.4 As built (M3)
+- **Library**: `nix/lib/manifest.nix` (schema v1, placeholders),
+  `nix/lib/deployments.nix` (`mkDeployments`), `nix/renderers/{systemd,
+  launchd,dev}.nix`. `jacquard check` evaluates `checkApps` and
+  `mkDeployments.errors`; `jacquard dev` evaluates `renderDev`.
+- **`jacquard.lock`** is JSON: `{ version, range, ports.<machine>."<app>.<proc>.<endpoint>" }`,
+  range 41000–41999. `jacquard check --fix-lock` writes it (`jacquard place`
+  is not built); Nix only reads it.
+- **Placement**: `[tailnet] domain` (needed by tailnet routes); routes take
+  `via = "service" | "path"`; needs bind `secret = "<stem>"` (default
+  `<app>-<need>`) or `app = "<placement key>"` (default the need's `app`).
+  `machines.toml`: `system` (default `x86_64-linux`), `hostKey`,
+  `capabilities`. `jacquard.toml` stays a `plan --overrides` input.
+- **One store path per (machine, app)**: `units/`, `secrets/*.age` (still
+  encrypted), `meta.json` (units to start, secrets, the `age` binary,
+  health, probe argv, routes, ingress). Probes are rendered in Nix (curl,
+  nc, or the command as the app's user via `systemd-run`).
+- **Secrets** use the `age` CLI from the app's closure (no `jacquard-secrets`
+  crate): the activator decrypts with `/etc/ssh/ssh_host_ed25519_key` into
+  `/run/jacquard/secrets/<app>/<need>` (root, 0400, dir 0700), and units load
+  it with `LoadCredential=`, so `{needs.<n>.path}` is
+  `/run/credentials/<unit>/<n>`. The app host re-decrypts after a reboot.
+  `{needs.<n>.value}` is allowed in `env` only.
+- **Ingress** is the `Ingress` trait; `TailscaleServe` runs `tailscale
+  serve --service=svc:<host>` (or `--set-path=/<host>`), removing what the
+  previous generation served. Not yet run against a real tailscaled.
+- **Push**: `deploy --unit app:<n> --store-path …`, `--deployments`, and
+  `--unit app:<n> --rollback` (`nix-env --rollback`); an unhealthy app
+  rolls back to the previous generation. The controller doesn't poll the
+  deployments source yet. launchd output is pure-eval tested only (no
+  `after` ordering, no darwin app activation).
+
 ## 11. The plan (deploy IR)
 
 Evaluated with `nix eval --json` (drvPaths only, no builds) and combined

@@ -99,6 +99,25 @@ services.jacquard.agent = {
 
 Agents are identified by Tailscale `WhoIs`; there are no agent tokens.
 
+## Apps (M3)
+
+See [`examples/hello-app`](examples/hello-app) (a manifest using state, a
+secret, a health check and a route) and
+[`examples/deployments`](examples/deployments) (`placement.toml`,
+`machines.toml`, `secrets/*.age`, `jacquard.lock`).
+
+```sh
+jacquard check examples/hello-app              # validate the manifest
+jacquard check examples/deployments --fix-lock # validate placement, assign ports
+jacquard dev --path examples/hello-app         # needs .jacquard/secrets/greeting
+jacquard plan --machines <dotfiles> --deployments <vg-deployments>
+jacquard deploy vgnixmini --push --machines <dotfiles> --deployments <vg-deployments> --unit app:alfred
+jacquard deploy vgnixmini --push --unit app:alfred --rollback
+```
+
+Secrets are age files encrypted to the machine's SSH host key
+(`age -R <(echo "<hostKey from machines.toml>") -o secrets/<name>.age`).
+
 ## Building
 
 ```sh
