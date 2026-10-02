@@ -1,0 +1,17 @@
+[package]
+name = "jacquard-api"
+description = "Controller ↔ agent API types (hand-written until Weft generates them)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jacquard-plan.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
