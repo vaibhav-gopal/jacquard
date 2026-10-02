@@ -3,9 +3,11 @@
 //!
 //! - [`quote`]: the one audited argv → remote-shell-string function.
 //! - [`exec`]: where commands run ([`Local`] for the agent, [`Ssh`] for push).
-//! - [`Nixos`], [`Darwin`], [`HomeManager`]: the backends.
+//! - [`Nixos`], [`Darwin`], [`HomeManager`], [`App`]: the backends.
+//! - [`app::Ingress`]: app ingress (`tailscale serve`), reconciled by [`App`].
 //! - [`guard`]: arm a remote rollback timer, switch, reconnect, disarm.
 
+pub mod app;
 mod backends;
 pub mod exec;
 pub mod guard;
@@ -14,8 +16,9 @@ pub mod quote;
 use std::fmt;
 use std::time::Duration;
 
-use jacquard_plan::{Unit, UnitSpec};
+use jacquard_plan::{Runtime, Unit, UnitSpec};
 
+pub use app::App;
 pub use backends::{Darwin, HomeManager, Nixos, SYSTEM_PROFILE};
 pub use exec::{ExecError, ExecOutput, Executor, Local, Ssh};
 
@@ -106,6 +109,9 @@ pub enum ActivateError {
     /// This unit kind has no activator (yet).
     #[error("no activator for `{0}` units yet")]
     Unsupported(&'static str),
+    /// An app's `meta.json` is missing, malformed or unsafe.
+    #[error("invalid app metadata: {0}")]
+    Meta(String),
     /// Nothing is active, so there's nothing to roll back to.
     #[error("no current generation of `{0}`; can't guard the activation")]
     NoCurrent(String),
@@ -143,6 +149,10 @@ pub fn activator_for<'a>(
         UnitSpec::HomeManager {
             embedded: false, ..
         } => Box::new(HomeManager::new(exec, timeout)),
+        UnitSpec::App {
+            runtime: Runtime::Native,
+            ..
+        } => Box::new(App::new(exec, timeout)),
         other => return Err(ActivateError::Unsupported(other.kind())),
     })
 }
@@ -262,6 +272,22 @@ mod tests {
                 t
             ),
             Err(ActivateError::Unsupported("home-manager"))
+        ));
+        assert!(
+            activator_for(
+                &unit(r#"{"id":"app:a","kind":"app","runtime":"native"}"#),
+                &exec,
+                t
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            activator_for(
+                &unit(r#"{"id":"app:a","kind":"app","runtime":"container"}"#),
+                &exec,
+                t
+            ),
+            Err(ActivateError::Unsupported("app"))
         ));
         assert!(matches!(
             activator_for(&unit(r#"{"id":"agent","kind":"agent"}"#), &exec, t),

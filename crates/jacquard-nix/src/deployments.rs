@@ -1,0 +1,127 @@
+//! Evaluate a deployments repo (DESIGN.md §6) through its `jacquard`
+//! output (`jacquard.lib.mkDeployments`). All wiring lives in `nix/lib`;
+//! this module runs it and merges the resulting `app:<name>` units into a
+//! machine-source plan.
+
+use indexmap::IndexMap;
+use jacquard_plan::{Plan, Unit};
+
+use crate::nix::{Eval, Nix, NixError};
+
+const EXPR: &str = include_str!("deployments.nix");
+
+/// Runs a deployments repo's `mkDeployments`.
+#[derive(Debug, Clone)]
+pub struct Deployments {
+    nix: Nix,
+}
+
+impl Deployments {
+    /// Evaluate with `nix`.
+    pub fn new(nix: Nix) -> Self {
+        Self { nix }
+    }
+
+    fn eval(&self, flakeref: &str, what: &str) -> Eval {
+        Eval::expr(EXPR)
+            .impure()
+            .env("JACQUARD_EVAL_DEPLOYMENTS", flakeref)
+            .env("JACQUARD_EVAL_WHAT", what)
+    }
+
+    /// The locked ref and every machine's app units (drvPaths only).
+    pub fn units(&self, flakeref: &str) -> Result<(String, IndexMap<String, Vec<Unit>>), NixError> {
+        let meta = self.nix.flake_metadata(flakeref)?;
+        let locked = meta.locked_ref().unwrap_or(flakeref).to_owned();
+        let units = self.nix.eval_json(&self.eval(&locked, "units"))?;
+        Ok((locked, units))
+    }
+
+    /// machine → endpoint keys needing ports (independent of the lock).
+    pub fn endpoints(&self, flakeref: &str) -> Result<IndexMap<String, Vec<String>>, NixError> {
+        self.nix.eval_json(&self.eval(flakeref, "endpoints"))
+    }
+
+    /// Everything `mkDeployments` finds wrong (empty = deployable).
+    pub fn errors(&self, flakeref: &str) -> Result<Vec<String>, NixError> {
+        self.nix.eval_json(&self.eval(flakeref, "errors"))
+    }
+}
+
+/// Add app units to `plan`'s machines. Apps placed on a machine the plan
+/// doesn't have are returned as failures (machine → message).
+pub fn merge_apps(
+    plan: &mut Plan,
+    locked: String,
+    units: IndexMap<String, Vec<Unit>>,
+) -> IndexMap<String, String> {
+    plan.sources.deployments = Some(locked);
+    let mut failures = IndexMap::new();
+    for (machine, us) in units {
+        match plan.machines.get_mut(&machine) {
+            Some(m) => m.units.extend(us),
+            None => {
+                let ids: Vec<String> = us.into_iter().map(|u| u.id).collect();
+                failures.insert(
+                    machine,
+                    format!(
+                        "{} placed here, but the machine source has no such machine",
+                        ids.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    failures
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expression_is_constant() {
+        assert!(!EXPR.contains("${"));
+        let cmd = Nix::default()
+            .eval_command(&Deployments::new(Nix::default()).eval("path:/d", "errors"));
+        let envs: Vec<(String, String)> = cmd
+            .get_envs()
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into()))
+            .collect();
+        assert_eq!(
+            envs,
+            [
+                ("JACQUARD_EVAL_DEPLOYMENTS".into(), "path:/d".into()),
+                ("JACQUARD_EVAL_WHAT".into(), "errors".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn merges_units_and_reports_unknown_machines() {
+        let mut plan = Plan::from_json(
+            r#"{ "schema": 2, "machines": { "box": { "platform": "nixos", "system": "x86_64-linux",
+                 "address": "box", "units": [ { "id": "system", "kind": "nixos", "drvPath": "/nix/store/s.drv" } ] } } }"#,
+        )
+        .unwrap();
+        let units: IndexMap<String, Vec<Unit>> = serde_json::from_str(
+            r#"{ "box": [ { "id": "app:hello", "kind": "app", "runtime": "native", "drvPath": "/nix/store/h.drv" } ],
+                 "ghost": [ { "id": "app:x", "kind": "app", "runtime": "native", "drvPath": "/nix/store/x.drv" } ] }"#,
+        )
+        .unwrap();
+        let failures = merge_apps(&mut plan, "path:/d?rev=1".into(), units);
+        assert_eq!(plan.sources.deployments.as_deref(), Some("path:/d?rev=1"));
+        let ids: Vec<&str> = plan.machines["box"]
+            .units
+            .iter()
+            .map(|u| u.id.as_str())
+            .collect();
+        assert_eq!(ids, ["system", "app:hello"]);
+        assert!(plan.validate().is_ok());
+        assert_eq!(
+            failures["ghost"],
+            "app:x placed here, but the machine source has no such machine"
+        );
+    }
+}

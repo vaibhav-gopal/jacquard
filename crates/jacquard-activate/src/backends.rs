@@ -14,12 +14,12 @@ pub const SYSTEM_PROFILE: &str = "/nix/var/nix/profiles/system";
 /// What `/run/current-system` points to (NixOS and nix-darwin).
 const CURRENT_SYSTEM: &str = "/run/current-system";
 
-fn argv(words: &[&str]) -> Vec<String> {
+pub(crate) fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// Run one step; a non-zero exit is [`ActivateError::Failed`].
-fn step(
+pub(crate) fn step(
     exec: &dyn Executor,
     timeout: Duration,
     cmd: &[String],
@@ -38,7 +38,7 @@ fn step(
 }
 
 /// `readlink -e <link>` as a store path; `None` if it doesn't resolve.
-fn resolve(
+pub(crate) fn resolve(
     exec: &dyn Executor,
     timeout: Duration,
     link: &str,
@@ -52,7 +52,7 @@ fn resolve(
 }
 
 /// Run the steps in order; the last one's output is the report's log.
-fn run_steps(
+pub(crate) fn run_steps(
     exec: &dyn Executor,
     timeout: Duration,
     path: &StorePath,

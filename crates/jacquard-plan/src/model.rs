@@ -314,6 +314,10 @@ pub struct Route {
     /// Tailscale Service name, e.g. `svc:alfred`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// Path on the machine's own name (fallback for `prefix = "supported"`
+    /// routes), e.g. `/alfred`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Loopback `host:port` the ingress forwards to.
     pub target: String,
 }

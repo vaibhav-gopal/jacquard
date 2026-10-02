@@ -256,6 +256,7 @@ dependencies = [
  "jacquard-nix",
  "jacquard-plan",
  "jacquard-tailscale",
+ "serde",
  "serde_json",
 ]
 
@@ -265,6 +266,7 @@ version = "0.0.0"
 dependencies = [
  "jacquard-nix",
  "jacquard-plan",
+ "serde",
  "serde_json",
  "thiserror",
 ]
