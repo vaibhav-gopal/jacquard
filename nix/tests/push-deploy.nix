@@ -1,0 +1,134 @@
+# NixOS VM test: `jacquard deploy --push` and the connectivity guard
+# (DESIGN.md §13.6, §13.8). Two nodes:
+#   deployer  has jacquard, an SSH key, and the target's new closures
+#   target    runs sshd; its new configurations are `extendModules` of its
+#             own test configuration, so they keep the VM's hardware setup
+#
+# 1. Push a layered config (adds /etc/jacquard-test and the Jacquard
+#    layer): the switch happens and jacquard-agent.service exists.
+# 2. Push a config whose firewall drops new SSH connections: the deployer
+#    can't reconnect, and the target rolls itself back within the window.
+#
+# Closures are prebuilt (`--store-path`): evaluating a flake inside the VM
+# would need nixpkgs offline. Evaluation and build are covered elsewhere.
+{
+  pkgs,
+  jacquard,
+  layer,
+}:
+let
+  keys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
+  guardWindow = 30;
+
+  noNetworkNix = {
+    nix.settings.substituters = pkgs.lib.mkForce [ ];
+    virtualisation.writableStore = true;
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "jacquard-push-deploy";
+
+  nodes = {
+    target =
+      { lib, extendModules, ... }:
+      {
+        imports = [ noNetworkNix ];
+        # Test VMs are built without switch-to-configuration by default.
+        system.switch.enable = true;
+        # Nothing to install a boot loader onto: the VM boots its kernel directly.
+        boot.loader.grub.enable = false;
+        services.openssh.enable = true;
+        users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
+
+        system.build = {
+          # The next generation: the Jacquard layer plus a marker file.
+          jacquardV2 =
+            (extendModules {
+              modules = [
+                layer
+                {
+                  services.jacquard.package = jacquard;
+                  environment.etc."jacquard-test".text = "v2";
+                }
+              ];
+            }).config.system.build.toplevel;
+          # A generation that cuts the deployer off: the firewall no longer
+          # admits new SSH connections (established ones survive).
+          jacquardBroken =
+            (extendModules {
+              modules = [
+                {
+                  services.openssh.openFirewall = lib.mkForce false;
+                  environment.etc."jacquard-test".text = "broken";
+                }
+              ];
+            }).config.system.build.toplevel;
+        };
+      };
+
+    deployer =
+      { nodes, ... }:
+      {
+        imports = [ noNetworkNix ];
+        environment.systemPackages = [ jacquard ];
+        virtualisation.additionalPaths = [
+          nodes.target.system.build.jacquardV2
+          nodes.target.system.build.jacquardBroken
+        ];
+        programs.ssh.extraConfig = ''
+          Host target
+            IdentityFile /root/.ssh/id_snakeoil
+            StrictHostKeyChecking no
+            UserKnownHostsFile /dev/null
+        '';
+      };
+  };
+
+  testScript =
+    { nodes, ... }:
+    let
+      v2 = nodes.target.system.build.jacquardV2;
+      broken = nodes.target.system.build.jacquardBroken;
+      deploy =
+        path: "jacquard deploy target --push --store-path ${path} --guard-timeout ${toString guardWindow}";
+    in
+    ''
+      start_all()
+      target.wait_for_unit("sshd.service")
+      deployer.wait_for_unit("multi-user.target")
+      deployer.succeed("install -Dm600 ${keys.snakeOilPrivateKey} /root/.ssh/id_snakeoil")
+      deployer.wait_until_succeeds("ssh target true", timeout=60)
+
+      def current():
+          return target.succeed("readlink -e /run/current-system").strip()
+
+      with subtest("dry run touches nothing"):
+          before = current()
+          print(deployer.succeed("${deploy v2} --dry-run"))
+          assert current() == before
+
+      with subtest("push deploy switches to the layered generation"):
+          print(deployer.succeed("${deploy v2} 2>&1"))
+          assert current() == "${v2}", current()
+          target.succeed('test "$(readlink -e /nix/var/nix/profiles/system)" = ${v2}')
+          target.succeed("grep -qx v2 /etc/jacquard-test")
+          target.succeed("systemctl cat jacquard-agent.service")
+          target.wait_for_unit("jacquard-agent.service")
+          target.succeed("systemctl is-active jacquard-apphost.service")
+          # The guard was disarmed: no timer left to roll back.
+          target.fail("systemctl list-timers --all --no-legend | grep jacquard-guard")
+
+      with subtest("a generation that breaks SSH rolls itself back"):
+          deployer.fail("${deploy broken} > /tmp/deploy.log 2>&1")
+          print(deployer.succeed("cat /tmp/deploy.log"))
+          deployer.succeed("grep -q UNREACHABLE /tmp/deploy.log")
+          # Rolled back by the target itself, within the window (+ slack).
+          target.wait_until_succeeds(
+              'test "$(readlink -e /run/current-system)" = ${v2}', timeout=${toString (guardWindow + 90)}
+          )
+          target.succeed('test "$(readlink -e /nix/var/nix/profiles/system)" = ${v2}')
+          target.succeed("grep -qx v2 /etc/jacquard-test")
+          target.succeed("journalctl -b | grep -q 'Jacquard connectivity guard'")
+          deployer.wait_until_succeeds("ssh target true", timeout=60)
+    '';
+}

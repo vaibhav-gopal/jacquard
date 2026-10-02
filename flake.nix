@@ -107,7 +107,14 @@
             jacquardLib = self.lib;
           };
         }
-
+        # NixOS VM test (needs KVM): push deploy + connectivity guard.
+        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          push-deploy = import ./nix/tests/push-deploy.nix {
+            inherit pkgs;
+            inherit (j) jacquard;
+            layer = ./nix/modules/layer.nix;
+          };
+        }
       );
 
       devShells = forAllSystems (pkgs: {
