@@ -1,0 +1,539 @@
+//! The agent (DESIGN.md §13.6, §13.7): one per machine, as root.
+//!
+//! Loop: long-poll the controller for a release newer than the last one
+//! handled → realise each unit's path from the fleet cache (signatures
+//! checked by the Nix daemon: the layer trusts only the cache's key) →
+//! activate with `jacquard-activate` on this machine → verify → report.
+//!
+//! - **Connectivity guard**: a `system` switch runs behind the same guard
+//!   as push mode ([`guarded_activate`]); "reconnecting" means reaching the
+//!   controller again (`GET /api/v1/ping`) before the window ends, else the
+//!   timer restores the previous generation by itself.
+//! - **Health**: platform checks after activation; on failure the unit is
+//!   rolled back (policy `rollback = on-failure`).
+//! - **Offline convergence**: the controller only ever answers with the
+//!   newest release, so an agent that was away goes straight to it.
+//! - A path that failed is not retried until a release changes it. It is
+//!   marked failed *before* activation and cleared on success, so a crash
+//!   mid-switch can't loop.
+//! - After a successful switch the agent exits; systemd restarts it from
+//!   the new generation (the layer sets `restartIfChanged = false`, so the
+//!   switch itself never kills it mid-guard).
+
+// A daemon: logs go to stderr (the journal).
+#![allow(clippy::print_stderr)]
+
+mod client;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use jacquard_activate::guard::{GuardOptions, Outcome, guarded_activate};
+use jacquard_activate::{
+    Activator, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
+};
+use jacquard_api::{Desired, DesiredUnit, Report, UnitOutcome, UnitReport};
+use jacquard_nix::Nix;
+use jacquard_plan::{Policy, RollbackPolicy, UnitSpec};
+use serde::{Deserialize, Serialize};
+
+pub use client::Client;
+
+/// Errors surface to the binary.
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// Longest log excerpt sent in a report.
+const LOG_LIMIT: usize = 4000;
+
+fn log(msg: &str) {
+    eprintln!("{msg}");
+}
+
+/// Agent settings.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Controller base URL, e.g. `http://vgnixmini:7840`.
+    pub controller: String,
+    /// This machine's name in the fleet.
+    pub machine: String,
+    /// Where the agent keeps its state file.
+    pub state_dir: PathBuf,
+    /// Connectivity-guard window; default: the machine's policy.
+    pub guard_timeout: Option<Duration>,
+    /// Long-poll duration.
+    pub wait: Duration,
+    /// Timeout for each realise / activation step.
+    pub step_timeout: Duration,
+}
+
+/// What the agent remembers across restarts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    /// The newest release handled.
+    #[serde(default)]
+    pub last_release: Option<i64>,
+    /// Paths that failed (or were interrupted); never retried.
+    #[serde(default)]
+    pub failed: Vec<String>,
+}
+
+impl State {
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("state.json")
+    }
+
+    /// Load from `dir` (empty if absent or unreadable).
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read_to_string(Self::file(dir))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Save to `dir` atomically.
+    pub fn save(&self, dir: &Path) -> Result<(), Error> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("state.json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, Self::file(dir))?;
+        Ok(())
+    }
+
+    fn mark_failed(&mut self, path: &str) {
+        if !self.failed.iter().any(|p| p == path) {
+            self.failed.push(path.to_owned());
+        }
+    }
+}
+
+/// Runs commands locally, but first checks that the controller is
+/// reachable: the guard's reconnect step (disarming the timer) only
+/// succeeds once the agent can talk to the controller again.
+#[derive(Debug)]
+struct Reachable<'a> {
+    client: &'a Client,
+}
+
+impl Executor for Reachable<'_> {
+    fn run(&self, argv: &[String], timeout: Duration) -> Result<ExecOutput, ExecError> {
+        self.client
+            .ping()
+            .map_err(|detail| ExecError::Unreachable {
+                target: self.client.base().to_owned(),
+                detail,
+            })?;
+        Local.run(argv, timeout)
+    }
+
+    fn target(&self) -> String {
+        Local.target()
+    }
+}
+
+/// The result of applying one release.
+#[derive(Debug)]
+pub struct Applied {
+    /// What to tell the controller.
+    pub report: Report,
+    /// A system generation was switched to and kept.
+    pub switched: bool,
+    /// A transient failure (realising): retry the same release.
+    pub retry: bool,
+}
+
+/// Run the agent until it exits to restart itself after a switch.
+pub fn run(cfg: &Config) -> Result<(), Error> {
+    let client = Client::new(&cfg.controller, &cfg.machine);
+    let nix = Nix::default().with_timeout(cfg.step_timeout);
+    let mut state = State::load(&cfg.state_dir);
+    log(&format!(
+        "jacquard agent {} for {} (controller {}, last release {:?})",
+        env!("CARGO_PKG_VERSION"),
+        cfg.machine,
+        cfg.controller,
+        state.last_release
+    ));
+    loop {
+        let desired = match client.desired(state.last_release, cfg.wait) {
+            Ok(Some(d)) => d,
+            Ok(None) => continue,
+            Err(e) => {
+                log(&format!("long-poll failed: {e}"));
+                thread::sleep(Duration::from_secs(5));
+                continue;
+            }
+        };
+        log(&format!("release {}: applying", desired.release));
+        let applied = apply(cfg, &client, &nix, &mut state, &desired);
+        if !applied.retry {
+            state.last_release = Some(desired.release);
+        }
+        state.save(&cfg.state_dir)?;
+        send_report(&client, &applied.report);
+        if applied.retry {
+            thread::sleep(Duration::from_secs(10));
+        } else if applied.switched && applied.report.healthy {
+            log("switched; exiting so systemd restarts the agent from the new generation");
+            return Ok(());
+        }
+    }
+}
+
+/// Deliver a report, retrying for a few minutes (e.g. while a guard
+/// restores connectivity).
+fn send_report(client: &Client, report: &Report) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        match client.report(report) {
+            Ok(()) => {
+                log(&format!(
+                    "reported release {}: {}",
+                    report.release,
+                    if report.healthy { "healthy" } else { "FAILED" }
+                ));
+                return;
+            }
+            Err(e) if Instant::now() < deadline => {
+                log(&format!("report failed, retrying: {e}"));
+                thread::sleep(Duration::from_secs(5));
+            }
+            Err(e) => {
+                log(&format!("giving up on the report: {e}"));
+                return;
+            }
+        }
+    }
+}
+
+fn guard_name() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("jacquard-guard-{ms}")
+}
+
+fn tail(s: &str, n: usize) -> &str {
+    let start = s.len().saturating_sub(n);
+    let start = (start..s.len())
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(s.len());
+    &s[start..]
+}
+
+/// Apply one release: every unit in order.
+pub fn apply(
+    cfg: &Config,
+    client: &Client,
+    nix: &Nix,
+    state: &mut State,
+    desired: &Desired,
+) -> Applied {
+    let mut log_text = String::new();
+    let mut units = Vec::new();
+    let mut switched = false;
+    let mut retry = false;
+    for du in &desired.desired.units {
+        let step = apply_unit(cfg, client, nix, state, &desired.desired.policy, du);
+        let (outcome, detail) = match step {
+            Ok(s) => {
+                switched |= s.switched;
+                let _ = write!(log_text, "{}", s.log);
+                (s.outcome, s.detail)
+            }
+            Err(Step::Realise(e)) => {
+                retry = true;
+                (UnitOutcome::Failed, e)
+            }
+            Err(Step::Error(e)) => (UnitOutcome::Failed, e),
+        };
+        let _ = writeln!(log_text, "{}: {outcome:?} {detail}", du.unit.id);
+        units.push(UnitReport {
+            id: du.unit.id.clone(),
+            path: du.path.clone(),
+            outcome,
+            detail,
+        });
+    }
+    let healthy = units
+        .iter()
+        .all(|u| matches!(u.outcome, UnitOutcome::Unchanged | UnitOutcome::Activated));
+    let generation = std::fs::canonicalize("/run/current-system")
+        .ok()
+        .map(|p| p.display().to_string());
+    Applied {
+        report: Report {
+            machine: desired.machine.clone(),
+            release: desired.release,
+            healthy,
+            generation,
+            units,
+            log: tail(&log_text, LOG_LIMIT).to_owned(),
+        },
+        switched,
+        retry,
+    }
+}
+
+#[derive(Debug)]
+struct UnitResult {
+    outcome: UnitOutcome,
+    detail: String,
+    log: String,
+    switched: bool,
+}
+
+#[derive(Debug)]
+enum Step {
+    /// Realising failed: nothing changed, worth retrying.
+    Realise(String),
+    /// Anything else.
+    Error(String),
+}
+
+fn done(outcome: UnitOutcome, detail: impl Into<String>) -> UnitResult {
+    UnitResult {
+        outcome,
+        detail: detail.into(),
+        log: String::new(),
+        switched: false,
+    }
+}
+
+fn apply_unit(
+    cfg: &Config,
+    client: &Client,
+    nix: &Nix,
+    state: &mut State,
+    policy: &Policy,
+    du: &DesiredUnit,
+) -> Result<UnitResult, Step> {
+    let err = |e: &dyn std::fmt::Display| Step::Error(e.to_string());
+    let path = StorePath::new(du.path.as_str()).map_err(|e| err(&e))?;
+    let unit = &du.unit;
+    let activator = activator_for(unit, &Local, cfg.step_timeout).map_err(|e| err(&e))?;
+    if activator.current(unit).map_err(|e| err(&e))?.as_ref() == Some(&path) {
+        return Ok(done(UnitOutcome::Unchanged, ""));
+    }
+    if state.failed.iter().any(|p| p == path.as_str()) {
+        return Ok(done(
+            UnitOutcome::Skipped,
+            "this path failed before; waiting for a newer release",
+        ));
+    }
+    // Realise from the fleet cache. A store-path installable is
+    // substituted by the daemon, which checks the cache's signature.
+    nix.build(&[path.as_str()])
+        .map_err(|e| Step::Realise(format!("realising {path}: {}", e.detail())))?;
+
+    // Marked failed until proven otherwise (survives a crash mid-switch).
+    state.mark_failed(path.as_str());
+    let _ = state.save(&cfg.state_dir);
+    let rollback = policy.rollback == RollbackPolicy::OnFailure;
+
+    let result = if matches!(unit.spec, UnitSpec::Nixos { .. }) {
+        let window = cfg
+            .guard_timeout
+            .unwrap_or(Duration::from_secs(policy.connectivity_timeout));
+        let opts = GuardOptions {
+            name: guard_name(),
+            window,
+            retry: Duration::from_secs(2),
+            rollback_on_failure: rollback,
+        };
+        let reach = Reachable { client };
+        let outcome = guarded_activate(activator.as_ref(), &reach, unit, &path, &opts)
+            .map_err(|e| err(&e))?;
+        guarded_result(activator.as_ref(), unit, outcome, rollback, window)
+    } else {
+        unguarded(activator.as_ref(), unit, &path, rollback).map_err(|e| err(&e))?
+    };
+    if result.outcome == UnitOutcome::Activated {
+        state.failed.retain(|p| p != path.as_str());
+    }
+    Ok(result)
+}
+
+fn after_health(
+    activator: &dyn Activator,
+    unit: &jacquard_plan::Unit,
+    health: Health,
+    previous: Option<&StorePath>,
+    rollback: bool,
+    log: String,
+) -> UnitResult {
+    match health {
+        Health::Healthy => UnitResult {
+            outcome: UnitOutcome::Activated,
+            detail: String::new(),
+            log,
+            switched: true,
+        },
+        Health::Unhealthy(why) => match previous {
+            Some(prev) if rollback => {
+                let detail = match activator.rollback(unit, prev) {
+                    Ok(_) => format!("unhealthy ({why}); rolled back to {prev}"),
+                    Err(e) => format!("unhealthy ({why}); rollback to {prev} FAILED: {e}"),
+                };
+                UnitResult {
+                    outcome: UnitOutcome::RolledBack,
+                    detail,
+                    log,
+                    switched: false,
+                }
+            }
+            _ => UnitResult {
+                outcome: UnitOutcome::Failed,
+                detail: format!("unhealthy: {why}"),
+                log,
+                switched: true,
+            },
+        },
+    }
+}
+
+fn guarded_result(
+    activator: &dyn Activator,
+    unit: &jacquard_plan::Unit,
+    outcome: Outcome,
+    rollback: bool,
+    window: Duration,
+) -> UnitResult {
+    match outcome {
+        Outcome::Activated {
+            previous,
+            report,
+            health,
+        } => after_health(
+            activator,
+            unit,
+            health,
+            Some(&previous),
+            rollback,
+            report.log,
+        ),
+        Outcome::Failed {
+            previous,
+            error,
+            rolled_back,
+        } => {
+            if rolled_back {
+                done(
+                    UnitOutcome::RolledBack,
+                    format!("activation failed; rolled back to {previous}: {error}"),
+                )
+            } else {
+                done(UnitOutcome::Failed, format!("activation failed: {error}"))
+            }
+        }
+        Outcome::RolledBackByGuard { previous, .. } => done(
+            UnitOutcome::RolledBack,
+            format!("the guard restored {previous} before the controller was reached"),
+        ),
+        Outcome::Unreachable { previous, detail } => {
+            // The guard timer restores `previous` by itself: wait for it.
+            let restored = wait_for(
+                activator,
+                unit,
+                &previous,
+                window + Duration::from_secs(180),
+            );
+            done(
+                UnitOutcome::RolledBack,
+                format!(
+                    "controller unreachable within {}s of the switch ({detail}); the guard {} {previous}",
+                    window.as_secs(),
+                    if restored {
+                        "restored"
+                    } else {
+                        "has not (yet) restored"
+                    }
+                ),
+            )
+        }
+    }
+}
+
+/// Wait until `want` is the active generation again.
+fn wait_for(
+    activator: &dyn Activator,
+    unit: &jacquard_plan::Unit,
+    want: &StorePath,
+    limit: Duration,
+) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if activator.current(unit).ok().flatten().as_ref() == Some(want) {
+            return true;
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    false
+}
+
+fn unguarded(
+    activator: &dyn Activator,
+    unit: &jacquard_plan::Unit,
+    path: &StorePath,
+    rollback: bool,
+) -> Result<UnitResult, jacquard_activate::ActivateError> {
+    let previous = activator.current(unit)?;
+    let report = match activator.activate(unit, path) {
+        Ok(r) => r,
+        Err(e) => {
+            if let (Some(prev), true) = (&previous, rollback) {
+                activator.rollback(unit, prev)?;
+                return Ok(done(
+                    UnitOutcome::RolledBack,
+                    format!("activation failed; rolled back to {prev}: {e}"),
+                ));
+            }
+            return Ok(done(UnitOutcome::Failed, format!("activation failed: {e}")));
+        }
+    };
+    let health = activator.verify(unit)?;
+    let mut r = after_health(
+        activator,
+        unit,
+        health,
+        previous.as_ref(),
+        rollback,
+        report.log,
+    );
+    // Only system switches restart the agent.
+    r.switched = false;
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_round_trips_and_tolerates_absence() {
+        let dir = std::env::temp_dir().join(format!("jacquard-agent-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(State::load(&dir), State::default());
+        let mut s = State {
+            last_release: Some(4),
+            ..State::default()
+        };
+        s.mark_failed("/nix/store/a");
+        s.mark_failed("/nix/store/a");
+        s.save(&dir).unwrap();
+        assert_eq!(State::load(&dir), s);
+        assert_eq!(s.failed.len(), 1);
+        std::fs::write(dir.join("state.json"), "garbage").unwrap();
+        assert_eq!(State::load(&dir), State::default());
+    }
+
+    #[test]
+    fn tails_on_char_boundaries() {
+        assert_eq!(tail("abcdef", 3), "def");
+        assert_eq!(tail("ab", 10), "ab");
+        assert_eq!(tail("aé", 1), "");
+        assert_eq!(tail("aé", 2), "é");
+    }
+}
