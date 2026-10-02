@@ -220,11 +220,7 @@ impl Nix {
     /// `nix build --no-link --print-out-paths <installables>`: the output
     /// paths, one per output, in Nix's order.
     pub fn build(&self, installables: &[&str]) -> Result<Vec<String>, NixError> {
-        let out = self
-            .command("build")
-            .args(["--no-link", "--print-out-paths"])
-            .args(installables)
-            .run_checked()?;
+        let out = self.build_command(installables).run_checked()?;
         Ok(out
             .stdout_lossy()
             .lines()
@@ -232,6 +228,33 @@ impl Nix {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect())
+    }
+
+    /// The argv of [`Nix::build`] (for dry runs and logging).
+    pub fn build_command(&self, installables: &[&str]) -> Command {
+        self.command("build")
+            .args(["--no-link", "--print-out-paths"])
+            .args(installables)
+    }
+
+    /// The argv of [`Nix::copy`] (for dry runs and logging).
+    pub fn copy_command(&self, to: &str, paths: &[&str], check_sigs: bool) -> Command {
+        let cmd = self.command("copy").args(["--to", to]);
+        let cmd = if check_sigs {
+            cmd
+        } else {
+            cmd.arg("--no-check-sigs")
+        };
+        cmd.args(paths)
+    }
+
+    /// `nix copy --to <store> [--no-check-sigs] <paths>`: copy store paths
+    /// and their closures to another store, e.g. `ssh-ng://root@vgnixmini`.
+    /// Without `check_sigs` the destination accepts unsigned paths (it
+    /// must trust the caller, e.g. root over SSH).
+    pub fn copy(&self, to: &str, paths: &[&str], check_sigs: bool) -> Result<(), NixError> {
+        self.copy_command(to, paths, check_sigs).run_checked()?;
+        Ok(())
     }
 
     /// `nix flake metadata --json <flakeref>`.
@@ -290,6 +313,41 @@ mod tests {
                 "--apply",
                 "builtins.attrNames",
                 ".#nixosConfigurations"
+            ]
+        );
+    }
+
+    #[test]
+    fn build_and_copy_argv() {
+        let nix = Nix::default();
+        assert_eq!(
+            argv(&nix.build_command(&["/nix/store/a.drv^out"]))[3..],
+            [
+                "build",
+                "--no-link",
+                "--print-out-paths",
+                "/nix/store/a.drv^out"
+            ]
+        );
+        assert_eq!(
+            argv(&nix.copy_command("ssh-ng://root@box", &["/nix/store/a", "/nix/store/b"], true))
+                [3..],
+            [
+                "copy",
+                "--to",
+                "ssh-ng://root@box",
+                "/nix/store/a",
+                "/nix/store/b"
+            ]
+        );
+        assert_eq!(
+            argv(&nix.copy_command("ssh-ng://root@box", &["/nix/store/a"], false))[3..],
+            [
+                "copy",
+                "--to",
+                "ssh-ng://root@box",
+                "--no-check-sigs",
+                "/nix/store/a"
             ]
         );
     }

@@ -28,6 +28,7 @@ pub struct MachineSource {
     lib_flake: String,
     overrides: String,
     jobs: usize,
+    layered: bool,
 }
 
 /// The result: the machines that evaluated (and validated), and why the
@@ -49,6 +50,7 @@ impl MachineSource {
             lib_flake: lib_flake.into(),
             overrides: String::new(),
             jobs: 2,
+            layered: false,
         }
     }
 
@@ -64,13 +66,38 @@ impl MachineSource {
         self
     }
 
+    /// Compose `jacquard.nixosModules.layer` onto nixos system units
+    /// (`layered = true`, DESIGN.md §10.2). This is what gets deployed.
+    pub fn layered(mut self, layered: bool) -> Self {
+        self.layered = layered;
+        self
+    }
+
     fn eval(&self, locked: &str, machine: &str) -> Eval {
-        Eval::expr(EXPR)
+        let eval = Eval::expr(EXPR)
             .impure()
             .env("JACQUARD_EVAL_LIB_FLAKE", &self.lib_flake)
             .env("JACQUARD_EVAL_MACHINES", locked)
             .env("JACQUARD_EVAL_OVERRIDES", &self.overrides)
-            .env("JACQUARD_EVAL_MACHINE", machine)
+            .env("JACQUARD_EVAL_MACHINE", machine);
+        if self.layered {
+            eval.env("JACQUARD_EVAL_LAYERED", "1")
+        } else {
+            eval
+        }
+    }
+
+    /// Evaluate one machine of `flakeref` (pinned first, like
+    /// [`MachineSource::evaluate`]): the locked ref and its plan entry.
+    pub fn evaluate_machine(
+        &self,
+        flakeref: &str,
+        machine: &str,
+    ) -> Result<(String, Machine), NixError> {
+        let meta = self.nix.flake_metadata(flakeref)?;
+        let locked = meta.locked_ref().unwrap_or(flakeref).to_owned();
+        let m = self.nix.eval_json(&self.eval(&locked, machine))?;
+        Ok((locked, m))
     }
 
     /// Evaluate `flakeref`. Errors only if the source can't be resolved
@@ -187,6 +214,18 @@ mod tests {
                 ),
                 ("JACQUARD_EVAL_MACHINE".into(), "vgkraken".into()),
             ]
+        );
+    }
+
+    #[test]
+    fn layered_sets_its_variable() {
+        let src = MachineSource::new(Nix::default(), "path:/x").layered(true);
+        let cmd = Nix::default().eval_command(&src.eval("r", "m"));
+        assert_eq!(
+            cmd.get_envs()
+                .last()
+                .map(|(k, v)| (k.to_string_lossy(), v.to_string_lossy())),
+            Some(("JACQUARD_EVAL_LAYERED".into(), "1".into()))
         );
     }
 
