@@ -661,6 +661,40 @@ only new failures block.
 Desired state waits until the agent asks. A machine that was asleep for a
 week converges straight to the latest release.
 
+As built (M2):
+- **Releases** carry every machine's desired units (store paths), so
+  `GET /api/v1/desired/<m>?since=N` answers with only the newest release
+  (200) or 204 after the wait. That is offline convergence. Unchanged units
+  are no-ops on the agent (already active).
+- The poller compares the locked ref from `nix flake metadata`. On a change
+  it evaluates the layered plan, builds the units whose drvPath changed, and
+  records the release. A machine that fails eval or build keeps its previous
+  desired state and plan entry, so the next poll retries it.
+  `jacquard controller release --store-path m=/nix/store/…` records a
+  manual release of prebuilt closures (bootstrap, recovery, the VM test). It
+  needs local access to the state directory.
+- HTTP is sync and small: `tiny_http` (a thread per request) on the
+  controller, `ureq` (no TLS, since the tailnet encrypts) on the agent.
+  State is SQLite (`rusqlite`, bundled). The audit log is append-only,
+  enforced by triggers, and denied calls are audited too.
+- **Identity** is a trait: Tailscale `WhoIs`, or a static source-IP
+  allowlist (`--allow m=ip`) for networks without a tailnet. Agent routes
+  require the caller to be the machine named. `status` is open to loopback
+  and fleet machines.
+- **Realise**: `nix build <store path>`. The daemon substitutes it from the
+  cache and checks the signature against the layer's trusted key.
+- **Guard**: the push-mode guard is reused unchanged. Its reconnect step
+  runs through an executor that first pings the controller, so the timer is
+  only disarmed once the controller is reachable again. If it is still
+  unreachable at the deadline, the timer restores the previous generation,
+  and the agent waits for that and reports `rolled-back`.
+- A failed path is marked before activation and cleared on success, and it
+  is never retried until a release changes it. The agent unit has
+  `restartIfChanged = false`, and after a successful switch it exits so
+  systemd restarts it from the new generation.
+- Not yet: approvals, waves and `manual` policy (M4), the `agent` unit kind,
+  tag checks on `WhoIs`, and the deployments source.
+
 ### 13.8 Push mode
 `jacquard deploy <machine> [--unit U] --push` builds locally or on the
 controller. It then copies the closure over Tailscale SSH and runs the same

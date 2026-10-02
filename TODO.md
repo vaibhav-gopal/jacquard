@@ -23,13 +23,14 @@ dotfiles repo is never modified**; Jacquard adapts to it.
 - [ ] Deploy dotfiles to vgkraken, vgnixmini, vgwsl2, vgmacbook
 
 ## M2 — Agents
-- [ ] `jacquard-tailscale`: LocalAPI `WhoIs`, status
-- [ ] Controller: polling both sources, releases, SQLite state
-- [ ] Signed binary cache on the controller
-- [ ] Agent: long-poll, realise, activate in order, guard, health, report
-- [ ] Offline convergence to the latest release
+- [ ] `jacquard-tailscale`: LocalAPI `WhoIs`, status — `WhoIs` done (parsing unit-tested; untested against a real tailscaled), status left; WhoIs tags not yet checked against the plan
+- [ ] Controller: polling both sources, releases, SQLite state — machine source done (`nix flake metadata` poll → layered eval → drvPath diff → build affected → `releases`/`release_machines`/`machine_status`/append-only `events`); deployments source is M3. Polling/eval isn't VM-tested (needs nixpkgs offline): the VM test injects releases with `jacquard controller release --store-path`
+- [x] Signed binary cache on the controller (`nixosModules.controller` runs harmonia; agents trust it via `services.jacquard.agent.cache`)
+- [x] Agent: long-poll, realise, activate in order, guard, health, report
+- [x] Offline convergence to the latest release
 - [ ] `jacquard drift` incl. "Jacquard layer missing" detection
-- [ ] NixOS VM tests: activation + rollback (push-mode switch + guard rollback done in M1; agent-driven left)
+- [x] NixOS VM tests: activation + rollback (`push-deploy`; `pull-deploy`: converge, guard rollback, offline catch-up, signature check)
+- [ ] Agent: `agent` unit kind (self-update is implicit: the agent exits after a switch and systemd restarts it from the new generation); approvals/waves/`manual` policy are ignored until M4
 - [ ] Fixture mirroring the dotfiles layout (root composing `path:` subflakes) deploys unchanged
 
 ## M3 — Apps (native)

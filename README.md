@@ -79,6 +79,26 @@ jacquard rollback --input alfred    # undo one app's update fleet-wide
 
 The CLI (`jacquard` / `jqd`) runs natively on Linux, macOS and Windows.
 
+## Pull mode (M2)
+
+```nix
+# the controller host
+imports = [ jacquard.nixosModules.controller ];
+services.jacquard.controller = {
+  enable = true;
+  machines = "github:vaibhav-gopal/dotfiles?dir=nix";   # polled
+  cache.signKeyFile = "/var/lib/jacquard/cache-key.sec";  # harmonia signs with it
+};
+
+# every machine, via the layer (composed onto the machine source)
+services.jacquard.agent = {
+  controllerUrl = "http://vgnixmini:7840";
+  cache = { url = "http://vgnixmini:5000"; publicKey = "vgnixmini-1:…"; };
+};
+```
+
+Agents are identified by Tailscale `WhoIs`; there are no agent tokens.
+
 ## Building
 
 ```sh
