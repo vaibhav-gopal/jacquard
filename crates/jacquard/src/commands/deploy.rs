@@ -1,0 +1,478 @@
+//! `jacquard deploy <machine> --push`: build locally, copy the closure over
+//! SSH, activate with the connectivity guard (DESIGN.md §13.8).
+//!
+//! 1. Evaluate the machine's plan entry, layered (§10.2).
+//! 2. `nix build` each activatable unit.
+//! 3. `nix copy --to ssh-ng://<dest>`.
+//! 4. Activate remotely: `system` units of kind nixos behind the guard
+//!    (§13.6); darwin and home-manager units directly.
+//! 5. Print a summary. Exit 0 only if every unit is active.
+
+use std::fmt::Write as _;
+use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use jacquard_activate::guard::{self, Guard, GuardOptions, Outcome};
+use jacquard_activate::{
+    ActivateError, Darwin, Health, HomeManager, Nixos, Ssh, StorePath, activator_for,
+};
+use jacquard_nix::{MachineSource, Nix};
+use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Unit, UnitSpec};
+
+use super::Result;
+use crate::lib_flake;
+
+/// Arguments for `jacquard deploy`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct DeployArgs {
+    /// Machine to deploy, as named in the machine source.
+    pub(crate) machine: String,
+
+    /// Build here and push over SSH (the only mode until agents, M2).
+    #[arg(long)]
+    pub(crate) push: bool,
+
+    /// Machine source flake, e.g. `github:vaibhav-gopal/dotfiles?dir=nix`.
+    #[arg(long, value_name = "FLAKEREF", required_unless_present = "store_path")]
+    pub(crate) machines: Option<String>,
+
+    /// SSH destination `[user@]host` [default: `root@<address>`, or
+    /// `<user>@<address>` for home-manager units].
+    #[arg(long, value_name = "DEST")]
+    pub(crate) target: Option<String>,
+
+    /// Deploy this prebuilt NixOS system closure as the machine's `system`
+    /// unit instead of evaluating and building one (bootstrap, recovery).
+    #[arg(long, value_name = "PATH", conflicts_with = "machines")]
+    pub(crate) store_path: Option<String>,
+
+    /// Evaluate and print what would run; don't build, copy or activate.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+
+    /// Connectivity-guard window in seconds [default: the machine's
+    /// `policy.connectivityTimeout`]. It must cover the switch itself.
+    #[arg(long, value_name = "SECS")]
+    pub(crate) guard_timeout: Option<u64>,
+
+    /// Timeout for each `nix` call and activation step, in seconds.
+    #[arg(long, default_value_t = 1800, value_name = "SECS")]
+    pub(crate) timeout: u64,
+
+    /// Jacquard flake providing the Nix library and layer [default: the
+    /// one this binary was built from].
+    #[arg(long, env = "JACQUARD_FLAKE", value_name = "FLAKEREF")]
+    pub(crate) jacquard_flake: Option<String>,
+}
+
+/// One unit to deploy and where its closure comes from.
+#[derive(Debug)]
+struct Job {
+    unit: Unit,
+    source: Source,
+    dest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    /// Build this derivation.
+    Drv(String),
+    /// Already built (`--store-path`).
+    Built(StorePath),
+}
+
+/// Placeholders for paths a dry run doesn't know.
+const OUT: &str = "/nix/store/OUT";
+const CURRENT: &str = "/nix/store/CURRENT";
+
+pub(crate) fn run(args: &DeployArgs) -> Result<ExitCode> {
+    if !args.push {
+        return Err("only push deploys exist so far: pass --push (agents arrive in M2)".into());
+    }
+    if cfg!(windows) {
+        return Err(
+            "`jacquard deploy` needs Nix, which doesn't run natively on Windows. \
+             Run it inside WSL (e.g. NixOS-WSL) or on a Linux/macOS machine."
+                .into(),
+        );
+    }
+    let nix = Nix::default().with_timeout(Duration::from_secs(args.timeout));
+    let (machine, source_ref) = resolve_machine(args, &nix)?;
+    let jobs = jobs(args, &machine)?;
+    let window = Duration::from_secs(
+        args.guard_timeout
+            .unwrap_or(machine.policy.connectivity_timeout),
+    );
+
+    println!(
+        "jacquard deploy {} (push){}",
+        args.machine,
+        source_ref.map_or_else(String::new, |r| format!(" from {r}"))
+    );
+    if args.dry_run {
+        for job in &jobs {
+            print!("{}", dry_run(&nix, job, window)?);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut all_ok = true;
+    for job in &jobs {
+        println!("  {} ({}) → {}", job.unit.id, job.unit.kind(), job.dest);
+        let (ok, lines) = match deploy(&nix, job, &machine.policy, window, args.timeout) {
+            Ok(r) => r,
+            Err(e) => (false, vec![format!("error     {e}")]),
+        };
+        all_ok &= ok;
+        for l in lines {
+            println!("    {l}");
+        }
+    }
+    Ok(if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// The machine's plan entry: evaluated (layered), or synthesised for a
+/// prebuilt `--store-path`.
+fn resolve_machine(args: &DeployArgs, nix: &Nix) -> Result<(Machine, Option<String>)> {
+    if let Some(path) = &args.store_path {
+        let path = StorePath::new(path.as_str())?;
+        return Ok((
+            Machine {
+                platform: Platform::Nixos,
+                system: String::new(),
+                address: args.machine.clone(),
+                units: vec![Unit {
+                    id: "system".into(),
+                    drv_path: None,
+                    attr: Some(path.to_string()),
+                    spec: UnitSpec::Nixos { layered: false },
+                }],
+                policy: Policy::default(),
+            },
+            None,
+        ));
+    }
+    let flakeref = args.machines.as_deref().ok_or("--machines is required")?;
+    let lib_flake = args
+        .jacquard_flake
+        .clone()
+        .or_else(lib_flake::default_lib_flake)
+        .ok_or("can't locate Jacquard's Nix library; pass --jacquard-flake <FLAKEREF>")?;
+    let (locked, machine) = MachineSource::new(nix.clone(), lib_flake)
+        .layered(true)
+        .evaluate_machine(flakeref, &args.machine)
+        .map_err(|e| format!("evaluating {}: {}", args.machine, e.detail()))?;
+    Ok((machine, Some(locked)))
+}
+
+fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
+    let prebuilt = args.store_path.as_deref().map(StorePath::new).transpose()?;
+    let mut jobs = Vec::new();
+    for unit in &machine.units {
+        let activatable = matches!(
+            unit.spec,
+            UnitSpec::Nixos { .. } | UnitSpec::Darwin {} | UnitSpec::HomeManager { .. }
+        ) && !unit.is_embedded();
+        if !activatable {
+            continue;
+        }
+        let source = match (&prebuilt, &unit.drv_path) {
+            (Some(p), _) => Source::Built(p.clone()),
+            (None, Some(drv)) => Source::Drv(drv.clone()),
+            (None, None) => continue,
+        };
+        let user = match &unit.spec {
+            UnitSpec::HomeManager { user, .. } => user.as_deref(),
+            _ => None,
+        };
+        let dest = args
+            .target
+            .clone()
+            .unwrap_or_else(|| format!("{}@{}", user.unwrap_or("root"), machine.address));
+        jobs.push(Job {
+            unit: unit.clone(),
+            source,
+            dest,
+        });
+    }
+    if jobs.is_empty() {
+        return Err(format!("{} has no units to deploy", args.machine).into());
+    }
+    Ok(jobs)
+}
+
+fn guard_name() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("jacquard-guard-{ms}")
+}
+
+fn is_guarded(unit: &Unit) -> bool {
+    matches!(unit.spec, UnitSpec::Nixos { .. })
+}
+
+/// Build, copy and activate one unit. Returns success and summary lines.
+fn deploy(
+    nix: &Nix,
+    job: &Job,
+    policy: &Policy,
+    window: Duration,
+    timeout: u64,
+) -> Result<(bool, Vec<String>)> {
+    let ssh = Ssh::new(job.dest.as_str())?;
+    let path = match &job.source {
+        Source::Built(p) => p.clone(),
+        Source::Drv(drv) => {
+            let outs = nix
+                .build(&[&format!("{drv}^out")])
+                .map_err(|e| format!("building {drv}: {}", e.detail()))?;
+            let out = outs.first().ok_or("nix build printed no output path")?;
+            StorePath::new(out.as_str())?
+        }
+    };
+    let mut lines = vec![format!("path      {path}")];
+    // Unsigned: the operator just built these and copies as root, whom the
+    // target's store trusts (as deploy-rs does). Agents will use the
+    // signed fleet cache instead (§16).
+    nix.copy(&format!("ssh-ng://{}", ssh.dest()), &[path.as_str()], false)
+        .map_err(|e| format!("copying to {}: {}", ssh.dest(), e.detail()))?;
+    lines.push("copied    ok".into());
+
+    let step_timeout = Duration::from_secs(timeout);
+    let activator = activator_for(&job.unit, &ssh, step_timeout)?;
+    if !is_guarded(&job.unit) {
+        let previous = activator.current(&job.unit)?;
+        let report = activator.activate(&job.unit, &path)?;
+        lines.push(format!("previous  {}", show(previous.as_ref())));
+        lines.push(format!(
+            "result    activated in {:.1}s (no connectivity guard for {} units yet)",
+            report.elapsed.as_secs_f64(),
+            job.unit.kind()
+        ));
+        return Ok((true, lines));
+    }
+
+    let opts = GuardOptions {
+        name: guard_name(),
+        window,
+        retry: Duration::from_secs(2),
+        rollback_on_failure: policy.rollback == RollbackPolicy::OnFailure,
+    };
+    lines.push(format!(
+        "guard     {}.timer, {}s window",
+        opts.name,
+        window.as_secs()
+    ));
+    let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
+    let ok = summarize(&outcome, &mut lines);
+    Ok((ok, lines))
+}
+
+fn show(p: Option<&StorePath>) -> String {
+    p.map_or_else(|| "(none)".into(), ToString::to_string)
+}
+
+fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
+    match outcome {
+        Outcome::Activated {
+            previous,
+            report,
+            health,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!(
+                "result    activated in {:.1}s; reconnected, guard disarmed",
+                report.elapsed.as_secs_f64()
+            ));
+            lines.push(match health {
+                Health::Healthy => "health    running".into(),
+                Health::Unhealthy(why) => format!("health    warning: {why}"),
+            });
+            true
+        }
+        Outcome::Failed {
+            previous,
+            error,
+            rolled_back,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!("result    FAILED: {error}"));
+            lines.push(if *rolled_back {
+                format!("rollback  reactivated {previous}")
+            } else {
+                "rollback  none (policy rollback = never)".into()
+            });
+            false
+        }
+        Outcome::RolledBackByGuard { previous, current } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!(
+                "result    ROLLED BACK by the guard (active now: {}); the switch outlasted the guard window?",
+                show(current.as_ref())
+            ));
+            false
+        }
+        Outcome::Unreachable { previous, detail } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!(
+                "result    UNREACHABLE after the switch ({detail}); the machine rolls itself back to {previous}"
+            ));
+            false
+        }
+    }
+}
+
+/// What a deploy would run, with `$out`/`$current` for paths not known
+/// before building/connecting.
+fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
+    let ssh = Ssh::new(job.dest.as_str())?;
+    let out_placeholder = StorePath::new(OUT)?;
+    let current = StorePath::new(CURRENT)?;
+    let path = match &job.source {
+        Source::Built(p) => p.clone(),
+        Source::Drv(_) => out_placeholder,
+    };
+    let mut s = String::new();
+    let _ = writeln!(s, "  {} ({}) → {}", job.unit.id, job.unit.kind(), job.dest);
+    if let Source::Drv(drv) = &job.source {
+        let _ = writeln!(
+            s,
+            "    build    {}",
+            nix.build_command(&[&format!("{drv}^out")])
+        );
+    }
+    let _ = writeln!(
+        s,
+        "    copy     {}",
+        nix.copy_command(&format!("ssh-ng://{}", ssh.dest()), &[path.as_str()], false)
+            .to_string()
+            .replace(OUT, "$out")
+    );
+    let mut remote: Vec<Vec<String>> = Vec::new();
+    let steps = match &job.unit.spec {
+        UnitSpec::Nixos { .. } => Nixos::activate_commands(&path),
+        UnitSpec::Darwin {} => Darwin::activate_commands(&path),
+        _ => HomeManager::activate_commands(&path),
+    };
+    if is_guarded(&job.unit) {
+        remote.push(Guard::arm_command("jacquard-guard-N", &current, window));
+        remote.extend(steps);
+        remote.push(vec![
+            "systemctl".into(),
+            "stop".into(),
+            "jacquard-guard-N.timer".into(),
+        ]);
+    } else {
+        remote.extend(steps);
+    }
+    for argv in &remote {
+        let cmd = ssh.command(argv).map_err(ActivateError::from)?;
+        let line = cmd
+            .to_string()
+            .replace(OUT, "$out")
+            .replace(CURRENT, "$current");
+        let _ = writeln!(s, "    remote   {line}");
+    }
+    Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(extra: &[&str]) -> DeployArgs {
+        use clap::Parser;
+        #[derive(Debug, Parser)]
+        struct T {
+            #[command(flatten)]
+            a: DeployArgs,
+        }
+        let mut argv = vec!["t"];
+        argv.extend_from_slice(extra);
+        T::try_parse_from(argv).unwrap().a
+    }
+
+    fn machine() -> Machine {
+        serde_json::from_value(serde_json::json!({
+            "platform": "nixos", "system": "x86_64-linux", "address": "box",
+            "units": [
+                { "id": "system", "kind": "nixos", "drvPath": "/nix/store/s.drv", "layered": true },
+                { "id": "home", "kind": "home-manager", "embedded": true }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn jobs_skip_embedded_units_and_default_to_root() {
+        let a = args(&["box", "--push", "--machines", "github:a/b"]);
+        let jobs = jobs(&a, &machine()).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].dest, "root@box");
+        assert_eq!(jobs[0].source, Source::Drv("/nix/store/s.drv".into()));
+        let a = args(&[
+            "box",
+            "--push",
+            "--machines",
+            "x",
+            "--target",
+            "admin@10.0.0.2",
+        ]);
+        assert_eq!(jobs_dest(&a), "admin@10.0.0.2");
+    }
+
+    fn jobs_dest(a: &DeployArgs) -> String {
+        jobs(a, &machine()).unwrap()[0].dest.clone()
+    }
+
+    #[test]
+    fn store_path_replaces_evaluation() {
+        let a = args(&[
+            "box",
+            "--push",
+            "--store-path",
+            "/nix/store/abc-nixos-system",
+        ]);
+        let (m, src) = resolve_machine(&a, &Nix::default()).unwrap();
+        assert!(src.is_none());
+        let jobs = jobs(&a, &m).unwrap();
+        assert_eq!(
+            jobs[0].source,
+            Source::Built(StorePath::new("/nix/store/abc-nixos-system").unwrap())
+        );
+        let bad = args(&["box", "--push", "--store-path", "/etc"]);
+        assert!(resolve_machine(&bad, &Nix::default()).is_err());
+    }
+
+    #[test]
+    fn dry_run_lists_every_command() {
+        let a = args(&["box", "--push", "--machines", "github:a/b"]);
+        let jobs = jobs(&a, &machine()).unwrap();
+        let text = dry_run(&Nix::default(), &jobs[0], Duration::from_secs(90)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "  system (nixos) → root@box");
+        assert!(lines[1].contains("build --no-link --print-out-paths"));
+        assert!(lines[1].contains("/nix/store/s.drv^out"));
+        assert!(lines[2].contains("copy --to ssh-ng://root@box --no-check-sigs $out"));
+        assert!(
+            lines[3].contains("systemd-run --unit=jacquard-guard-N"),
+            "{}",
+            lines[3]
+        );
+        assert!(lines[3].contains("$current/bin/switch-to-configuration"));
+        assert!(lines[4].contains("nix-env -p /nix/var/nix/profiles/system --set $out"));
+        assert!(lines[5].contains("$out/bin/switch-to-configuration switch"));
+        assert!(lines[6].contains("systemctl stop jacquard-guard-N.timer"));
+        assert!(
+            lines
+                .iter()
+                .skip(3)
+                .all(|l| l.contains("ssh ") && l.contains(" -- root@box "))
+        );
+    }
+}

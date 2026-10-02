@@ -1,5 +1,7 @@
 //! One module per CLI command (DESIGN.md §18).
 
+pub(crate) mod agent;
+pub(crate) mod deploy;
 pub(crate) mod plan;
 
 /// Errors surface to `main`, which prints them and exits non-zero.

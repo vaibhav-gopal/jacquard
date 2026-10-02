@@ -32,6 +32,11 @@ pub(crate) struct PlanArgs {
     #[arg(long, value_name = "FILE")]
     pub(crate) overrides: Option<PathBuf>,
 
+    /// Compose the Jacquard layer onto nixos system units, as
+    /// `jacquard deploy` does (`layered: true` units, different drvPaths).
+    #[arg(long)]
+    pub(crate) layered: bool,
+
     /// How many machines to evaluate at once.
     #[arg(long, default_value_t = 2, value_name = "N")]
     pub(crate) jobs: usize,
@@ -72,6 +77,7 @@ pub(crate) fn run(args: &PlanArgs) -> Result<ExitCode> {
     let nix = Nix::default().with_timeout(Duration::from_secs(args.timeout));
     let eval = MachineSource::new(nix, lib_flake)
         .overrides(&overrides)
+        .layered(args.layered)
         .jobs(args.jobs)
         .evaluate(&args.machines)
         .map_err(|e| format!("evaluating {}: {}", args.machines, e.detail()))?;
@@ -106,6 +112,7 @@ mod tests {
             machines: "github:a/b".into(),
             json: false,
             overrides: None,
+            layered: false,
             jobs: 1,
             timeout: 1,
             jacquard_flake: None,

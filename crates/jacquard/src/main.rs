@@ -22,12 +22,20 @@ struct Cli {
 enum Command {
     /// Evaluate the deploy plan (no builds) and print it.
     Plan(commands::plan::PlanArgs),
+    /// Deploy one machine: build, copy over SSH, activate with the
+    /// connectivity guard.
+    Deploy(commands::deploy::DeployArgs),
+    /// The per-machine agent daemon (run by the Jacquard layer).
+    #[command(hide = true)]
+    Agent,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Plan(args) => commands::plan::run(args),
+        Command::Deploy(args) => commands::deploy::run(args),
+        Command::Agent => commands::agent::run(),
     };
     result.unwrap_or_else(|e| {
         eprintln!("error: {e}");
@@ -56,8 +64,48 @@ mod tests {
             "--json",
         ])
         .unwrap();
-        let Command::Plan(args) = cli.command;
+        let Command::Plan(args) = cli.command else {
+            panic!("expected plan");
+        };
         assert_eq!(args.machines, "github:vaibhav-gopal/dotfiles?dir=nix");
         assert!(args.json);
+    }
+
+    #[test]
+    fn parses_deploy() {
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "deploy",
+            "vgnixmini",
+            "--push",
+            "--machines",
+            "github:a/b",
+            "--target",
+            "root@vgnixmini",
+            "--dry-run",
+        ])
+        .unwrap();
+        let Command::Deploy(args) = cli.command else {
+            panic!("expected deploy");
+        };
+        assert_eq!(args.machine, "vgnixmini");
+        assert!(args.push && args.dry_run);
+        assert_eq!(args.target.as_deref(), Some("root@vgnixmini"));
+        // A prebuilt closure replaces the machine source.
+        assert!(
+            Cli::try_parse_from([
+                "jacquard",
+                "deploy",
+                "m",
+                "--push",
+                "--machines",
+                "x",
+                "--store-path",
+                "/nix/store/a"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push"]).is_err());
+        assert!(Cli::try_parse_from(["jacquard", "agent"]).is_ok());
     }
 }
