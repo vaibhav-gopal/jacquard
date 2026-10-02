@@ -1,0 +1,8 @@
+# Machine facts (written by `jacquard enroll`, M7). The host key is the
+# public NixOS test key (nixpkgs nixos/tests/ssh-keys.nix), so the VM test
+# can decrypt secrets/hello-greeting.age.
+
+[machines.demo]
+system = "x86_64-linux"
+hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDPQXmEVMVLmeFRyafKMVWgPDkv8/uRBTwmcEDatZzMD snakeoil"
+capabilities = []
