@@ -18,7 +18,7 @@ jacquard-tailscale = { path = "crates/jacquard-tailscale" }
 jacquard-activate = { path = "crates/jacquard-activate" }
 
 # external
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

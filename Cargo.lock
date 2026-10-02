@@ -145,6 +145,10 @@ name = "jacquard"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "indexmap",
+ "jacquard-nix",
+ "jacquard-plan",
+ "serde_json",
 ]
 
 [[package]]
@@ -167,6 +171,7 @@ name = "jacquard-nix"
 version = "0.0.0"
 dependencies = [
  "indexmap",
+ "jacquard-plan",
  "serde",
  "serde_json",
  "thiserror",

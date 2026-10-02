@@ -53,6 +53,19 @@ pub enum ValidationError {
     },
 }
 
+impl ValidationError {
+    /// The machine the problem is on (`None` for plan-level problems).
+    pub fn machine(&self) -> Option<&str> {
+        match self {
+            Self::Schema { .. } => None,
+            Self::Machine { machine, .. }
+            | Self::PlatformSystem { machine, .. }
+            | Self::DuplicateUnit { machine, .. }
+            | Self::Unit { machine, .. } => Some(machine),
+        }
+    }
+}
+
 /// Every invariant a plan violates, in plan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationErrors(pub Vec<ValidationError>);

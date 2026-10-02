@@ -20,7 +20,26 @@
         pkgs:
         let
           craneLib = crane.mkLib pkgs;
-          src = craneLib.cleanCargoSource ./.;
+          # Cargo sources plus what the crates embed (*.nix via include_str!)
+          # and their test fixtures.
+          src = pkgs.lib.cleanSourceWith {
+            src = ./.;
+            filter =
+              path: type:
+              craneLib.filterCargoSources path type
+              || builtins.match ".*/crates/.*\\.nix" path != null
+              || builtins.match ".*/crates/.*/tests/fixtures(/.*)?" path != null;
+          };
+          # The flake as seen by `builtins.getFlake`, minus the Rust code:
+          # the binary evaluates Jacquard's Nix library from here.
+          libFlake = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./flake.nix
+              ./flake.lock
+              ./nix
+            ];
+          };
           commonArgs = {
             inherit src;
             pname = "jacquard";
@@ -34,6 +53,7 @@
             commonArgs
             // {
               inherit cargoArtifacts;
+              JACQUARD_FLAKE = "path:${libFlake}";
               meta.mainProgram = "jacquard";
             }
           );

@@ -41,7 +41,7 @@ pub struct Eval {
     target: Target,
     impure: bool,
     apply: Option<String>,
-    argstrs: Vec<(String, String)>,
+    env: Vec<(String, String)>,
 }
 
 impl Eval {
@@ -51,7 +51,9 @@ impl Eval {
     }
 
     /// Evaluate a Nix expression. Keep it constant and pass data through
-    /// [`Eval::argstr`] so nothing is ever spliced into Nix source.
+    /// [`Eval::env`] (read with `builtins.getEnv`, which needs
+    /// [`Eval::impure`]), so nothing is ever spliced into Nix source.
+    /// (`nix eval --expr` doesn't apply `--argstr`.)
     pub fn expr(expr: impl Into<String>) -> Self {
         Self::new(Target::Expr(expr.into()))
     }
@@ -61,7 +63,7 @@ impl Eval {
             target,
             impure: false,
             apply: None,
-            argstrs: Vec::new(),
+            env: Vec::new(),
         }
     }
 
@@ -77,9 +79,9 @@ impl Eval {
         self
     }
 
-    /// Pass a string argument to the (function) result (`--argstr`).
-    pub fn argstr(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.argstrs.push((name.into(), value.into()));
+    /// Set an environment variable for the evaluation.
+    pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.push((name.into(), value.into()));
         self
     }
 }
@@ -196,8 +198,8 @@ impl Nix {
         if let Some(f) = &eval.apply {
             cmd = cmd.args(["--apply", f]);
         }
-        for (k, v) in &eval.argstrs {
-            cmd = cmd.args(["--argstr", k, v]);
+        for (k, v) in &eval.env {
+            cmd = cmd.env(k, v);
         }
         match &eval.target {
             Target::Installable(i) => cmd.arg(i),
@@ -257,11 +259,12 @@ mod tests {
     #[test]
     fn eval_argv() {
         let nix = Nix::default();
-        let eval = Eval::expr("{ ref }: builtins.getFlake ref")
+        let eval = Eval::expr(r#"builtins.getFlake (builtins.getEnv "REF")"#)
             .impure()
-            .argstr("ref", "github:a/b?dir=nix\"; throw \"x");
+            .env("REF", "github:a/b?dir=nix\"; throw \"x");
+        let cmd = nix.eval_command(&eval);
         assert_eq!(
-            argv(&nix.eval_command(&eval)),
+            argv(&cmd),
             [
                 "nix",
                 "--extra-experimental-features",
@@ -269,12 +272,14 @@ mod tests {
                 "eval",
                 "--json",
                 "--impure",
-                "--argstr",
-                "ref",
-                "github:a/b?dir=nix\"; throw \"x",
                 "--expr",
-                "{ ref }: builtins.getFlake ref",
+                r#"builtins.getFlake (builtins.getEnv "REF")"#,
             ]
+        );
+        // Data travels out of band, never inside the expression.
+        assert_eq!(
+            cmd.get_envs(),
+            [("REF".into(), "github:a/b?dir=nix\"; throw \"x".into())]
         );
         let eval = Eval::installable(".#nixosConfigurations").apply("builtins.attrNames");
         assert_eq!(

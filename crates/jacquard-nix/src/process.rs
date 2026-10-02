@@ -85,6 +85,11 @@ impl Command {
         &self.args
     }
 
+    /// Environment variables set for the child, in order.
+    pub fn get_envs(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+
     /// Run to completion (or timeout) and capture its output. A non-zero
     /// exit is *not* an error here; see [`Command::run_checked`].
     pub fn run(&self) -> Result<Output, RunError> {

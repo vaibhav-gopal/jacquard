@@ -1,0 +1,6 @@
+//! One module per CLI command (DESIGN.md §18).
+
+pub(crate) mod plan;
+
+/// Errors surface to `main`, which prints them and exits non-zero.
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
