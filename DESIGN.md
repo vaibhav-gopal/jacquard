@@ -131,7 +131,7 @@ either waiting on the other.
 |------|---------|
 | **Machine source** | A flake with `nixosConfigurations`/`darwinConfigurations` (the dotfiles repo). |
 | **Deployments source** | The deployments repo: placement, secrets, third-party manifests, and the app projects as flake inputs. |
-| **Unit** | One activatable thing on a machine: `system`, `home`, `agent`, or `app:<name>`. Each has its own generations and rollback. |
+| **Unit** | One activatable thing on a machine: `system`, `home` (or `home:<user>`), `agent`, or `app:<name>`. Each has its own generations and rollback. |
 | **Plan** | The deploy IR: for each machine, its units as derivations plus activation kind and policy. |
 | **Release** | A (machine source rev, deployments rev) pair with its evaluated plan and build results. Immutable. |
 | **Runtime** | How an app process executes: `native`, `container`, `image` or `compose`. |
@@ -515,11 +515,17 @@ Jacquard reads `nixosConfigurations` and `darwinConfigurations` directly.
 - **Platform** is detected from the config: `darwin`, `nixos-wsl` when
   `config.wsl.enable` is set, otherwise `nixos`.
 - **Address** defaults to the MagicDNS name.
-- **home-manager**: a `homeConfigurations` entry for a machine that also has
-  a system config is treated as embedded and never activated on its own.
+- **home-manager**: a `homeConfigurations` entry named `<m>` or `<user>@<m>`
+  (unit id `home` or `home:<user>`) for a machine that also has a system
+  config is treated as embedded: listed with `embedded: true` and no
+  `drvPath`, never evaluated and never activated on its own. A machine with
+  only home configurations is `standalone`.
 - **Overrides**: an optional `jacquard.toml` can live in the *deployments*
   repo (not the machine source) to override addresses, excluded machines and
-  per-machine policy.
+  per-machine policy (`machines.<m> = { address, exclude, policy }`).
+- Every unit also records its `attr` path in the source. Machines are
+  evaluated one `nix eval` each, so a machine that fails to evaluate is
+  reported on its own and the rest of the plan stands.
 
 The dotfiles repo fits as it is:
 
@@ -846,8 +852,9 @@ jacquard/
 
 1. **Controller host.** vgnixmini, if it stays on. Otherwise a Raspberry Pi or
    VPS on the tailnet. Push mode works without one.
-2. **`extendModules` on nix-darwin.** Verify whether `darwinSystem` exposes
-   it. Plist coexistence (§10.2) is the fallback either way.
+2. **`extendModules` on nix-darwin.** `darwinSystem` results do expose it
+   (seen on vgmacbook); whether the layer composes cleanly through it is
+   still to verify. Plist coexistence (§10.2) is the fallback either way.
 3. **Container engine.** podman (proposed: daemonless, systemd-friendly),
    docker when a machine already has it, or both.
 4. **Tailscale Services availability** on my tailnet plan. The path-based

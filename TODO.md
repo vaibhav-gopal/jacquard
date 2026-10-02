@@ -10,11 +10,13 @@ dotfiles repo is never modified**; Jacquard adapts to it.
 - [x] `justfile`; CI: Rust on Linux/macOS/Windows, `nix flake check` on Linux/macOS
 
 ## M1 — Push deploys
-- [ ] `jacquard-plan`: plan schema v2, validation, pretty diff
-- [ ] `nix/lib`: machine-source default derivation (`?dir=nix`, WSL detection via `config.wsl.enable`, embedded `homeConfigurations`)
+- [x] `jacquard-plan`: plan schema v2, validation, pretty diff
+- [x] `nix/lib`: machine-source default derivation (`?dir=nix`, WSL detection via `config.wsl.enable`, embedded `homeConfigurations`)
+- [x] `jacquard plan --machines <flakeref> [--json]` (per-machine eval errors reported, not fatal)
 - [ ] `nix/modules/layer`: agent + app host for NixOS, applied via `extendModules`
-- [ ] darwin: agent launchd plist install; check whether `darwinSystem` exposes `extendModules`
-- [ ] `jacquard-nix`: eval/build/copy wrappers (argv only, timeouts)
+- [ ] darwin: agent launchd plist install; check whether `darwinSystem` exposes `extendModules` (it does; layer untested)
+- [ ] `jacquard-nix`: eval/build/copy wrappers (argv only, timeouts) — eval, build, flake metadata done; `nix copy` left
+- [x] `jacquard-nix`: `flake.lock` model + per-input splice (subtree-aware) + `find_previous`
 - [ ] `jacquard-activate`: `nixos`, `darwin`, `home-manager`, `agent` activators
 - [ ] `jacquard deploy <machine> --push` over Tailscale SSH + connectivity guard
 - [ ] vgwsl2 runs its own `tailscaled` node
