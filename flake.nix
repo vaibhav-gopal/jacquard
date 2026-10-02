@@ -65,6 +65,13 @@
           inherit (j) jacquard clippy fmt;
           lib-tests = import ./nix/tests { inherit pkgs; jacquardLib = self.lib; };
         }
+        # Real nixosSystem evaluations: slower, and NixOS needs a Linux host platform.
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          lib-tests-nixos = import ./nix/tests/nixos.nix {
+            inherit pkgs nixpkgs;
+            jacquardLib = self.lib;
+          };
+        }
       );
 
       devShells = forAllSystems (pkgs: {

@@ -1,0 +1,184 @@
+# Machine-source default derivation (DESIGN.md §11.1).
+#
+# Maps a machine source flake (e.g. the dotfiles repo) to plan machines:
+#
+#   nixosConfigurations.<m>   → platform "nixos", or "nixos-wsl" when
+#                               config.wsl.enable is true; a `system` unit
+#   darwinConfigurations.<m>  → platform "darwin"; a `system` unit
+#   homeConfigurations.<n>    → <n> is "<m>" or "<user>@<m>". For a machine
+#                               that also has a system config the entry is
+#                               *embedded* (listed, never activated, never
+#                               evaluated); otherwise the machine is
+#                               "standalone" with an activatable home unit.
+#
+# Everything is lazy: listing the machines (builtins.attrNames) touches no
+# configuration, and a machine's fields only evaluate its configuration
+# when forced. drvPaths are instantiated, never built.
+{ lib }:
+let
+  inherit (lib)
+    attrNames
+    concatStringsSep
+    filter
+    filterAttrs
+    head
+    length
+    listToAttrs
+    mapAttrsToList
+    nameValuePair
+    optionalAttrs
+    showAttrPath
+    splitString
+    subtractLists
+    unique
+    ;
+
+  hostSystem = cfg: cfg.pkgs.stdenv.hostPlatform.system;
+
+  # "user@host" → { user; host; }, "host" → { user = null; host; }
+  parseHomeName =
+    name:
+    let
+      parts = splitString "@" name;
+    in
+    if length parts == 2 then
+      {
+        user = builtins.elemAt parts 0;
+        host = builtins.elemAt parts 1;
+      }
+    else
+      {
+        user = null;
+        host = name;
+      };
+
+  homeUnitId = h: if h.user == null then "home" else "home:${h.user}";
+
+  overrideKeys = [
+    "address"
+    "exclude"
+    "policy"
+  ];
+
+  machinesFromFlake =
+    {
+      # The machine source's outputs (e.g. `builtins.getFlake "…"`).
+      flake,
+      # { machines.<m> = { address?; exclude? = bool; policy? = { … }; }; }
+      # The deployments repo's jacquard.toml feeds this (DESIGN.md §6).
+      overrides ? { },
+    }:
+    let
+      nixos = flake.nixosConfigurations or { };
+      darwin = flake.darwinConfigurations or { };
+      homes = flake.homeConfigurations or { };
+      machineOverrides = overrides.machines or { };
+
+      homeEntries = mapAttrsToList (name: hc: parseHomeName name // { inherit name hc; }) homes;
+      homesFor = host: filter (h: h.host == host) homeEntries;
+
+      systemNames = attrNames nixos ++ attrNames darwin;
+      standaloneNames = subtractLists systemNames (unique (map (h: h.host) homeEntries));
+      allNames = systemNames ++ standaloneNames;
+
+      clashes = attrNames (builtins.intersectAttrs nixos darwin);
+      unknownOverrides = subtractLists allNames (attrNames machineOverrides);
+      badOverrideKeys = lib.concatLists (
+        mapAttrsToList (
+          m: o: map (k: "${m}.${k}") (subtractLists overrideKeys (attrNames o))
+        ) machineOverrides
+      );
+
+      mkMachine =
+        name: platform: system: units:
+        let
+          o = machineOverrides.${name} or { };
+        in
+        {
+          inherit platform system units;
+          address = o.address or name;
+          policy = o.policy or { };
+        };
+
+      systemUnit =
+        output: kind: name: cfg:
+        {
+          id = "system";
+          inherit kind;
+          attr = showAttrPath [
+            output
+            name
+            "config"
+            "system"
+            "build"
+            "toplevel"
+          ];
+          drvPath = cfg.config.system.build.toplevel.drvPath;
+        }
+        // optionalAttrs (kind == "nixos") { layered = false; };
+
+      homeAttr =
+        h:
+        showAttrPath [
+          "homeConfigurations"
+          h.name
+          "activationPackage"
+        ];
+
+      # Never touches h.hc: an embedded home costs nothing to list.
+      embeddedHome =
+        h:
+        {
+          id = homeUnitId h;
+          kind = "home-manager";
+          attr = homeAttr h;
+          embedded = true;
+        }
+        // optionalAttrs (h.user != null) { inherit (h) user; };
+
+      standaloneHome = h: {
+        id = homeUnitId h;
+        kind = "home-manager";
+        attr = homeAttr h;
+        user = h.hc.config.home.username;
+        drvPath = h.hc.activationPackage.drvPath;
+      };
+
+      nixosMachine =
+        name: cfg:
+        mkMachine name (if cfg.config.wsl.enable or false then "nixos-wsl" else "nixos") (hostSystem cfg) (
+          [ (systemUnit "nixosConfigurations" "nixos" name cfg) ] ++ map embeddedHome (homesFor name)
+        );
+
+      darwinMachine =
+        name: cfg:
+        mkMachine name "darwin" (hostSystem cfg) (
+          [ (systemUnit "darwinConfigurations" "darwin" name cfg) ] ++ map embeddedHome (homesFor name)
+        );
+
+      standaloneMachine =
+        name:
+        let
+          hs = homesFor name;
+        in
+        mkMachine name "standalone" (hostSystem (head hs).hc) (map standaloneHome hs);
+
+      all =
+        builtins.mapAttrs nixosMachine nixos
+        // builtins.mapAttrs darwinMachine darwin
+        // listToAttrs (map (n: nameValuePair n (standaloneMachine n)) standaloneNames);
+
+      excluded = n: machineOverrides.${n}.exclude or false;
+    in
+    if clashes != [ ] then
+      throw "jacquard: machines defined in both nixosConfigurations and darwinConfigurations: ${concatStringsSep ", " clashes}"
+    else if unknownOverrides != [ ] then
+      throw "jacquard: overrides for unknown machines: ${concatStringsSep ", " unknownOverrides}"
+    else if badOverrideKeys != [ ] then
+      throw "jacquard: unknown override keys (expected ${concatStringsSep ", " overrideKeys}): ${concatStringsSep ", " badOverrideKeys}"
+    else
+      filterAttrs (n: _: !(excluded n)) all;
+in
+{
+  inherit machinesFromFlake parseHomeName;
+}
