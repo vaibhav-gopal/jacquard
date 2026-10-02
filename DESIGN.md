@@ -445,9 +445,12 @@ The machine source is deployed as it is. Jacquard adds its own layer:
   service it runs, so Jacquard composes on top of it. It builds
   `nixosConfigurations.<m>.extendModules { modules = [ jacquard.nixosModules.layer ]; }`,
   which adds the agent plus a small **app host**. The app host links the
-  current app units into `/run/systemd/system` at boot and on activation.
+  current app units into `/run/systemd/system` at boot and whenever the
+  layer changes (the `app` activator will trigger it on app activation).
   The dotfiles repo is unchanged; the layer exists only in what Jacquard
-  deploys.
+  deploys. `jacquard plan --layered` shows the layered drvPaths; deploys
+  always use them. The layer installs the Jacquard of the same revision,
+  so the flake source the binary evaluates includes the Rust sources.
 - **nix-darwin**: Jacquard installs its own launchd plists in
   `/Library/LaunchDaemons`. nix-darwin manages only the plists it declares,
   so they coexist. No extension is needed. If nix-darwin's configuration
@@ -663,6 +666,27 @@ week converges straight to the latest release.
 controller. It then copies the closure over Tailscale SSH and runs the same
 activator with the same guard. It is used for bootstrap, recovery and
 controller-less use.
+
+As built (M1):
+- Remote commands go through plain `ssh [user@]host` (Tailscale SSH
+  compatible), default `root@<address>`. ssh joins its arguments into one
+  shell string, so every remote argv is quoted by a single audited function
+  (`jacquard-activate::quote`; refuses NUL and backslash).
+- **Guard**: before the switch, `systemd-run --on-active=<window>` arms a
+  transient timer that sets the system profile back to the previous
+  generation and switches to it. After the switch the deployer opens a
+  fresh connection and stops the timer; if it can't before the window
+  ends, the machine rolls itself back. The window starts before the switch,
+  so it must cover it (a slow switch fails safe: rolled back, reported).
+- The switch runs in a transient unit (like `nixos-rebuild`), so it
+  survives a dropped SSH session.
+- The guard covers `nixos` units only; `darwin` (untested) and
+  `home-manager` units activate without one. Push mode reports health
+  (`systemctl is-system-running`) but doesn't roll back on it.
+- `--store-path` deploys a prebuilt system closure instead of evaluating.
+- The closure is copied with `nix copy --no-check-sigs` (as deploy-rs
+  does): the operator built it and connects as root, whom the target's
+  store trusts. Agents use the signed fleet cache instead.
 
 ## 14. Rollback
 

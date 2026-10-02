@@ -13,12 +13,12 @@ dotfiles repo is never modified**; Jacquard adapts to it.
 - [x] `jacquard-plan`: plan schema v2, validation, pretty diff
 - [x] `nix/lib`: machine-source default derivation (`?dir=nix`, WSL detection via `config.wsl.enable`, embedded `homeConfigurations`)
 - [x] `jacquard plan --machines <flakeref> [--json]` (per-machine eval errors reported, not fatal)
-- [ ] `nix/modules/layer`: agent + app host for NixOS, applied via `extendModules`
-- [ ] darwin: agent launchd plist install; check whether `darwinSystem` exposes `extendModules` (it does; layer untested)
-- [ ] `jacquard-nix`: eval/build/copy wrappers (argv only, timeouts) — eval, build, flake metadata done; `nix copy` left
+- [x] `nix/modules/layer`: agent (stub `jacquard agent`) + app host for NixOS, applied via `extendModules`; `jacquard plan --layered`
+- [ ] darwin: agent launchd plist install; check whether `darwinSystem` exposes `extendModules` (it does; layer untested: nix-darwin is not an input, so no pure-eval test)
+- [x] `jacquard-nix`: eval/build/copy wrappers (argv only, timeouts)
 - [x] `jacquard-nix`: `flake.lock` model + per-input splice (subtree-aware) + `find_previous`
-- [ ] `jacquard-activate`: `nixos`, `darwin`, `home-manager`, `agent` activators
-- [ ] `jacquard deploy <machine> --push` over Tailscale SSH + connectivity guard
+- [ ] `jacquard-activate`: `nixos`, `darwin`, `home-manager`, `agent` activators — nixos + home-manager done, darwin structural (untested), `agent` left; local/ssh executors
+- [x] `jacquard deploy <machine> --push` over Tailscale SSH + connectivity guard (VM test `checks.x86_64-linux.push-deploy`)
 - [ ] vgwsl2 runs its own `tailscaled` node
 - [ ] Deploy dotfiles to vgkraken, vgnixmini, vgwsl2, vgmacbook
 
@@ -29,7 +29,7 @@ dotfiles repo is never modified**; Jacquard adapts to it.
 - [ ] Agent: long-poll, realise, activate in order, guard, health, report
 - [ ] Offline convergence to the latest release
 - [ ] `jacquard drift` incl. "Jacquard layer missing" detection
-- [ ] NixOS VM tests: activation + rollback
+- [ ] NixOS VM tests: activation + rollback (push-mode switch + guard rollback done in M1; agent-driven left)
 - [ ] Fixture mirroring the dotfiles layout (root composing `path:` subflakes) deploys unchanged
 
 ## M3 — Apps (native)
