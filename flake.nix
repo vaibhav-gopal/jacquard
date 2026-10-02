@@ -87,6 +87,16 @@
               self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
 
+      # The controller daemon + signed binary cache (DESIGN.md §12, §16).
+      nixosModules.controller =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/modules/controller.nix ];
+          services.jacquard.controller.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+
       packages = forAllSystems (pkgs: {
         default = (mkJacquard pkgs).jacquard;
       });
@@ -113,6 +123,13 @@
             inherit pkgs;
             inherit (j) jacquard;
             layer = ./nix/modules/layer.nix;
+          };
+          # Controller + agent: releases converge, guard rollback, offline catch-up.
+          pull-deploy = import ./nix/tests/pull-deploy.nix {
+            inherit pkgs;
+            inherit (j) jacquard;
+            layer = ./nix/modules/layer.nix;
+            controller = ./nix/modules/controller.nix;
           };
         }
       );

@@ -121,7 +121,10 @@ pkgs.testers.runNixOSTest {
       with subtest("a generation that breaks SSH rolls itself back"):
           deployer.fail("${deploy broken} > /tmp/deploy.log 2>&1")
           print(deployer.succeed("cat /tmp/deploy.log"))
-          deployer.succeed("grep -q UNREACHABLE /tmp/deploy.log")
+          # Either the deployer gave up first (UNREACHABLE), or a last
+          # reconnect attempt (ssh ConnectTimeout) outlived the window and got
+          # through once the guard had restored SSH (ROLLED BACK by the guard).
+          deployer.succeed("grep -Eq 'UNREACHABLE|ROLLED BACK by the guard' /tmp/deploy.log")
           # Rolled back by the target itself, within the window (+ slack).
           target.wait_until_succeeds(
               'test "$(readlink -e /run/current-system)" = ${v2}', timeout=${toString (guardWindow + 90)}
