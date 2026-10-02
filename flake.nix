@@ -109,6 +109,8 @@
         {
           inherit (j) jacquard clippy fmt;
           lib-tests = import ./nix/tests { inherit pkgs; jacquardLib = self.lib; };
+          # Apps: manifest schema, placeholders, port lock, wiring, golden renderers.
+          lib-tests-apps = import ./nix/tests/apps.nix { inherit pkgs; jacquardLib = self.lib; };
         }
         # Real nixosSystem evaluations: slower, and NixOS needs a Linux host platform.
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -130,6 +132,14 @@
             inherit (j) jacquard;
             layer = ./nix/modules/layer.nix;
             controller = ./nix/modules/controller.nix;
+          };
+          # The example app as an `app` unit: hardened, state, secret, health,
+          # ingress, rollback.
+          app-deploy = import ./nix/tests/app-deploy.nix {
+            inherit pkgs;
+            inherit (j) jacquard;
+            layer = ./nix/modules/layer.nix;
+            jacquardLib = self.lib;
           };
         }
       );

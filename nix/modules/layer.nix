@@ -31,6 +31,12 @@ in
       readOnly = true;
       description = "Where app activations keep one Nix profile per app.";
     };
+    hostKey = lib.mkOption {
+      type = lib.types.str;
+      default = "/etc/ssh/ssh_host_ed25519_key";
+      readOnly = true;
+      description = "The SSH host key app secrets are encrypted to (age identity).";
+    };
     agent = {
       controllerUrl = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -96,7 +102,9 @@ in
         config.nix.package
         pkgs.coreutils
         config.systemd.package
-      ];
+      ]
+      # App ingress is reconciled with `tailscale serve`.
+      ++ lib.optional config.services.tailscale.enable config.services.tailscale.package;
       # A switch must not restart the agent mid-guard: it exits by itself
       # after a successful switch and systemd restarts it from the new
       # generation.
@@ -132,26 +140,67 @@ in
       before = [ "jacquard-agent.service" ];
       path = [
         pkgs.coreutils
+        pkgs.jq
         config.systemd.package
       ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
       };
+      # Links go through the profile (…/apps/<app>/units/<unit>), so a new
+      # generation of an app changes them without relinking. Links whose
+      # unit is gone are removed. Then each app's `start` units are started
+      # (at boot; the `app` activator restarts them itself).
       script = ''
         shopt -s nullglob
         mkdir -p /run/systemd/system
         changed=0
-        for unit in ${cfg.appsProfileDir}/*/units/*; do
-          link=/run/systemd/system/$(basename "$unit")
-          if [ "$(readlink "$link" || true)" != "$unit" ]; then
-            ln -sfn "$unit" "$link"
-            changed=1
-          fi
+        for link in /run/systemd/system/*; do
+          case "$(readlink "$link" || true)" in
+            ${cfg.appsProfileDir}/*)
+              if [ ! -e "$link" ]; then
+                rm -f "$link"
+                changed=1
+              fi
+              ;;
+          esac
+        done
+        apps=()
+        for app in ${cfg.appsProfileDir}/*; do
+          # Skip the profiles' generation links (<app>-<n>-link).
+          [[ "$(basename "$app")" =~ -[0-9]+-link$ ]] && continue
+          apps+=("$app")
+          for unit in "$app"/units/*; do
+            link=/run/systemd/system/$(basename "$unit")
+            if [ "$(readlink "$link" || true)" != "$unit" ]; then
+              ln -sfn "$unit" "$link"
+              changed=1
+            fi
+          done
         done
         if [ "$changed" = 1 ]; then
           systemctl daemon-reload
         fi
+        for app in "''${apps[@]}"; do
+          meta=$app/meta.json
+          # /run is tmpfs: after a reboot, decrypt secrets again (as the
+          # `app` activator does) before the units' LoadCredential= reads them.
+          dir=/run/jacquard/secrets/$(basename "$app")
+          age=$(jq -r '.age // empty' "$meta")
+          if [ -n "$age" ]; then
+            install -d -m 0700 "$dir"
+            jq -r '.secrets[] | "\(.name) \(.file)"' "$meta" | while read -r name file; do
+              if [ ! -e "$dir/$name" ]; then
+                "$age" --decrypt -i ${cfg.hostKey} -o "$dir/$name" "$app/$file" \
+                  || echo "jacquard-apphost: can't decrypt $app/$file" >&2
+                chmod 0400 "$dir/$name" 2>/dev/null || true
+              fi
+            done
+          fi
+          jq -r '.start[]' "$meta" | while read -r unit; do
+            systemctl start --no-block "$unit"
+          done
+        done
       '';
     };
   };
