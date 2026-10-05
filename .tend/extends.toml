@@ -1,0 +1,4 @@
+baseline = "vg-paradigms"
+rev = "06444df"
+profiles = ["rust"]
+modules = []
