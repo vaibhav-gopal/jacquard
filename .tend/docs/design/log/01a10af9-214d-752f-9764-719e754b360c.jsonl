@@ -1,0 +1,2 @@
+{"batch":"01a10af9-214d-752f-9764-719e754b360c","after":"01a10af8-567a-778a-b892-2b46ccb21c02","author":"agent:claude-code","at":1791185461581,"message":"read into a design"}
+{"op":"reading.add","id":"01a10af9-214c-71a2-aea0-5f72553107d2","version":4,"changes":[{"action":"journal","kind":"note","rests_on":[{"at":"1","of":"doc:design/2. Lessons from Loom and Silk"}],"title":"probe"}],"by":"agent:claude-code","session":"mcp:01a10aee-0a15-7139-b4f4-29d71777a349"}

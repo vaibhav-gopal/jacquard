@@ -7,6 +7,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"  # MSRV (edition 2024); dev toolchain pinned in rust-toolchain.toml
 publish = false
+license = "GPL-3.0-only OR LicenseRef-Royalty-Free-1.0 OR LicenseRef-Commercial-1.0"
 repository = "https://github.com/vaibhav-gopal/jacquard"
 
 [workspace.dependencies]
