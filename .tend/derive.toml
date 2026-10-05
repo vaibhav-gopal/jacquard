@@ -1,0 +1,17 @@
+# What Tend derives, and when: eager (built ahead), lazy (when first asked; the default) or off.
+# `tend basis derive` sets it.
+
+[code]
+mode = "eager"
+
+[tests]
+mode = "eager"
+
+[dependencies]
+mode = "eager"
+
+[derived]
+mode = "eager"
+
+[basis]
+mode = "eager"

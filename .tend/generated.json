@@ -1,0 +1,15 @@
+{
+  ".claude/settings.json#hooks.PostToolUse.tend-activity": "20d8a9afb80cfbcd08b9b7e218ec614f81c606d006e2c65777e59e8c3eb09027",
+  ".claude/settings.json#hooks.SessionEnd.tend-session-end": "5aeee4ff9a3636fb5c2048b5f0e6aa364e623a6fbe2e32786b01c6dc833ba407",
+  ".claude/settings.json#hooks.SessionStart.tend-context": "e09dbac488376c75f190ac720482f79539065fcd3d1bdceba014f748def88869",
+  ".claude/skills/adopt/SKILL.md": "98ed508a3949b2f3780c3388efb70bf431e87d8c8e9ccccbec08474c2cf1e0c4",
+  ".claude/skills/ask-project/SKILL.md": "5b79e26996a9fd04bb9b505e63f051561200d30f4844f187c0f58e9c9ba34bc0",
+  ".claude/skills/code-review/SKILL.md": "88547794a05e47ff8408acd6c985e71f1d64a8950cc62a7897b38b2589461e81",
+  ".claude/skills/land/SKILL.md": "99184618134be3f70f555dfff0d0298d1e3d622499abcd3e1db3063e418c5020",
+  ".claude/skills/refresh/SKILL.md": "3ab322110e22525b481f9b6752c1a92720717b544f48bbc6bfc58a8f82dd219a",
+  ".claude/skills/triage/SKILL.md": "a8de22dda0b4d302e871b3c292bfdb820e9cf1cd629f189e97b709f3c784a34b",
+  ".claude/skills/unify/SKILL.md": "c220294e25740cee6b8679f7d210c662633be3685dc17affb126ce11f7015ec8",
+  ".mcp.json#mcpServers.tend": "da94930fac786515805febafe208fdd0693a1083387aec4f164f76a34d1b03b0",
+  "AGENTS.md": "82292c8364849ef01514f034a423d27250401dd820317fa396467dab750370f2",
+  "CLAUDE.md": "b436b1af060256dcab3e14101f66954b826f4142e74f173630aaf733ee841c41"
+}
