@@ -10,56 +10,171 @@
 //! too. If a slow switch outlives it, the guard rolls back afterwards (the
 //! switch lock serialises the two) and the deployer reports that: failing
 //! safe rather than leaving an unconfirmed generation.
+//!
+//! One [`Guard`], three timer backends ([`GuardKind`]):
+//! - `nixos` units: a transient system timer (`systemd-run`);
+//! - standalone `home-manager` units on Linux: a transient *user* timer
+//!   (`systemd-run --user`) that runs the previous generation's `activate`;
+//! - `darwin` units (and home-manager on macOS): a launchd job
+//!   (`launchctl submit`) that sleeps out the window, restores the previous
+//!   generation and removes itself. launchd has no timers, so this is the
+//!   one guard that runs a `/bin/sh -c` script, built only from validated
+//!   store paths through [`crate::quote`]. Structural: unit-tested only.
 
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jacquard_plan::Unit;
+use jacquard_plan::{Unit, UnitSpec};
 
 use crate::backends::SYSTEM_PROFILE;
 use crate::exec::{ExecError, Executor};
-use crate::{ActivateError, ActivationReport, Activator, Health, StorePath};
+use crate::{ActivateError, ActivationReport, Activator, Health, StorePath, quote};
 
 /// Timeout for the small guard commands themselves.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Where the guard's rollback timer lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardKind {
+    /// A transient system timer (NixOS).
+    Systemd,
+    /// A transient user timer (home-manager on systemd Linux).
+    SystemdUser,
+    /// A self-removing launchd job (macOS).
+    Launchd,
+}
+
+impl GuardKind {
+    /// The guard for `unit` on a machine (`darwin`: a macOS target), or
+    /// `None` for units that aren't guarded (apps, the agent).
+    pub fn for_unit(unit: &Unit, darwin: bool) -> Option<Self> {
+        match &unit.spec {
+            UnitSpec::Nixos { .. } => Some(Self::Systemd),
+            UnitSpec::Darwin {} => Some(Self::Launchd),
+            UnitSpec::HomeManager {
+                embedded: false, ..
+            } => Some(if darwin {
+                Self::Launchd
+            } else {
+                Self::SystemdUser
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The steps that restore `to` for `unit` (run by the guard, as root for
+/// system units, as the user for home-manager).
+fn rollback_steps(unit: &Unit, to: &StorePath) -> Result<Vec<Vec<String>>, ActivateError> {
+    let set_profile = || {
+        vec![
+            to.join("sw/bin/nix-env"),
+            "-p".into(),
+            SYSTEM_PROFILE.into(),
+            "--set".into(),
+            to.to_string(),
+        ]
+    };
+    Ok(match &unit.spec {
+        UnitSpec::Nixos { .. } => vec![
+            set_profile(),
+            vec![to.join("bin/switch-to-configuration"), "switch".into()],
+        ],
+        UnitSpec::Darwin {} => vec![set_profile(), vec![to.join("activate")]],
+        UnitSpec::HomeManager { .. } => vec![vec![to.join("activate")]],
+        other => return Err(ActivateError::Unsupported(other.kind())),
+    })
+}
 
 /// An armed rollback timer on the target.
 #[derive(Debug, Clone)]
 pub struct Guard {
     name: String,
+    kind: GuardKind,
     armed_at: Instant,
     window: Duration,
 }
 
 impl Guard {
-    /// The argv that arms the timer `<name>.timer`: after `window`, set the
-    /// system profile back to `to` and switch to it. Store paths are
-    /// validated, so they are safe in unit-file syntax (`ExecStartPre=`).
-    pub fn arm_command(name: &str, to: &StorePath, window: Duration) -> Vec<String> {
-        vec![
-            "systemd-run".into(),
+    /// The argv that arms the guard `name`: after `window`, restore `to`
+    /// as `unit`'s generation. Store paths are validated, so they are safe
+    /// in unit-file syntax (`ExecStartPre=`) and in the launchd script.
+    pub fn arm_command(
+        kind: GuardKind,
+        unit: &Unit,
+        name: &str,
+        to: &StorePath,
+        window: Duration,
+    ) -> Result<Vec<String>, ActivateError> {
+        let mut steps = rollback_steps(unit, to)?;
+        let secs = window.as_secs().max(1);
+        if kind == GuardKind::Launchd {
+            let mut script = format!("sleep {secs}");
+            for s in &steps {
+                script.push_str(" && ");
+                script.push_str(&quote::join(s).map_err(ExecError::from)?);
+            }
+            // Remove the job whatever happened, so launchd never reruns it.
+            script.push_str(&format!(
+                "; launchctl remove {}",
+                quote::quote(name).map_err(ExecError::from)?
+            ));
+            return Ok(vec![
+                "launchctl".into(),
+                "submit".into(),
+                "-l".into(),
+                name.into(),
+                "--".into(),
+                "/bin/sh".into(),
+                "-c".into(),
+                script,
+            ]);
+        }
+        let last = steps.pop().unwrap_or_default();
+        let mut cmd = vec!["systemd-run".to_owned()];
+        if kind == GuardKind::SystemdUser {
+            cmd.push("--user".into());
+        }
+        cmd.extend([
             format!("--unit={name}"),
             format!("--description=Jacquard connectivity guard: roll back to {to}"),
-            format!("--on-active={}s", window.as_secs().max(1)),
+            format!("--on-active={secs}s"),
             "--timer-property=AccuracySec=1s".into(),
-            format!(
-                "--property=ExecStartPre={} -p {SYSTEM_PROFILE} --set {to}",
-                to.join("sw/bin/nix-env")
-            ),
-            "--".into(),
-            to.join("bin/switch-to-configuration"),
-            "switch".into(),
-        ]
+        ]);
+        cmd.extend(
+            steps
+                .iter()
+                .map(|s| format!("--property=ExecStartPre={}", s.join(" "))),
+        );
+        cmd.push("--".into());
+        cmd.extend(last);
+        Ok(cmd)
+    }
+
+    /// The argv that disarms the guard `name`.
+    pub fn disarm_command_for(kind: GuardKind, name: &str) -> Vec<String> {
+        match kind {
+            GuardKind::Systemd => vec!["systemctl".into(), "stop".into(), format!("{name}.timer")],
+            GuardKind::SystemdUser => vec![
+                "systemctl".into(),
+                "--user".into(),
+                "stop".into(),
+                format!("{name}.timer"),
+            ],
+            GuardKind::Launchd => vec!["launchctl".into(), "remove".into(), name.into()],
+        }
     }
 
     /// Arm the guard on `exec`'s machine.
     pub fn arm(
         exec: &dyn Executor,
+        kind: GuardKind,
+        unit: &Unit,
         name: &str,
         to: &StorePath,
         window: Duration,
     ) -> Result<Self, ActivateError> {
-        let cmd = Self::arm_command(name, to, window);
+        let cmd = Self::arm_command(kind, unit, name, to, window)?;
         let armed_at = Instant::now();
         let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
         if !out.success() {
@@ -72,12 +187,13 @@ impl Guard {
         }
         Ok(Self {
             name: name.to_owned(),
+            kind,
             armed_at,
             window,
         })
     }
 
-    /// The timer's base unit name.
+    /// The timer's base unit name (the launchd label).
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -89,11 +205,7 @@ impl Guard {
 
     /// The argv that stops the timer.
     pub fn disarm_command(&self) -> Vec<String> {
-        vec![
-            "systemctl".into(),
-            "stop".into(),
-            format!("{}.timer", self.name),
-        ]
+        Self::disarm_command_for(self.kind, &self.name)
     }
 
     /// Stop the timer over a fresh connection. `Ok(true)` if it was
@@ -108,6 +220,8 @@ impl Guard {
 pub struct GuardOptions {
     /// Base name of the transient timer, unique per deploy.
     pub name: String,
+    /// Which timer backend (see [`GuardKind::for_unit`]).
+    pub kind: GuardKind,
     /// How long the target waits for the deployer before rolling back.
     pub window: Duration,
     /// Pause between reconnection attempts.
@@ -168,7 +282,7 @@ pub fn guarded_activate(
     let previous = activator
         .current(unit)?
         .ok_or_else(|| ActivateError::NoCurrent(unit.id.clone()))?;
-    let guard = Guard::arm(exec, &opts.name, &previous, opts.window)?;
+    let guard = Guard::arm(exec, opts.kind, unit, &opts.name, &previous, opts.window)?;
 
     let report = match activator.activate(unit, new) {
         Ok(report) => Some(report),
@@ -243,6 +357,7 @@ mod tests {
     fn opts(window: u64) -> GuardOptions {
         GuardOptions {
             name: "jacquard-guard-1".into(),
+            kind: GuardKind::Systemd,
             window: Duration::from_secs(window),
             retry: Duration::from_millis(1),
             rollback_on_failure: true,
@@ -256,10 +371,13 @@ mod tests {
     #[test]
     fn arm_command_rolls_back_to_the_previous_generation() {
         let cmd = Guard::arm_command(
+            GuardKind::Systemd,
+            &system(),
             "jacquard-guard-7",
             &StorePath::new(OLD).unwrap(),
             Duration::from_secs(90),
-        );
+        )
+        .unwrap();
         assert_eq!(
             cmd,
             [
@@ -419,6 +537,111 @@ mod tests {
         let a = Nixos::new(&fake, Duration::from_secs(1));
         let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
         assert!(matches!(out, Outcome::RolledBackByGuard { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn home_manager_on_linux_uses_a_user_timer() {
+        let hm: Unit =
+            serde_json::from_str(r#"{"id":"home","kind":"home-manager","user":"vg"}"#).unwrap();
+        assert_eq!(
+            GuardKind::for_unit(&hm, false),
+            Some(GuardKind::SystemdUser)
+        );
+        assert_eq!(GuardKind::for_unit(&hm, true), Some(GuardKind::Launchd));
+        assert_eq!(
+            GuardKind::for_unit(&system(), false),
+            Some(GuardKind::Systemd)
+        );
+        let app: Unit =
+            serde_json::from_str(r#"{"id":"app:a","kind":"app","runtime":"native"}"#).unwrap();
+        assert_eq!(GuardKind::for_unit(&app, false), None);
+        let to = StorePath::new("/nix/store/h1-home-manager-generation").unwrap();
+        let cmd = Guard::arm_command(
+            GuardKind::SystemdUser,
+            &hm,
+            "jacquard-guard-2",
+            &to,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(
+            cmd.join(" "),
+            "systemd-run --user --unit=jacquard-guard-2 \
+             --description=Jacquard connectivity guard: roll back to /nix/store/h1-home-manager-generation \
+             --on-active=30s --timer-property=AccuracySec=1s -- \
+             /nix/store/h1-home-manager-generation/activate"
+        );
+        assert_eq!(
+            Guard::disarm_command_for(GuardKind::SystemdUser, "jacquard-guard-2"),
+            ["systemctl", "--user", "stop", "jacquard-guard-2.timer"]
+        );
+    }
+
+    #[test]
+    fn darwin_uses_a_self_removing_launchd_job() {
+        let darwin: Unit = serde_json::from_str(r#"{"id":"system","kind":"darwin"}"#).unwrap();
+        let to = StorePath::new("/nix/store/d1-darwin-system").unwrap();
+        let cmd = Guard::arm_command(
+            GuardKind::Launchd,
+            &darwin,
+            "jacquard-guard-3",
+            &to,
+            Duration::from_secs(90),
+        )
+        .unwrap();
+        assert_eq!(
+            cmd[..7],
+            [
+                "launchctl",
+                "submit",
+                "-l",
+                "jacquard-guard-3",
+                "--",
+                "/bin/sh",
+                "-c"
+            ]
+        );
+        assert_eq!(
+            cmd[7],
+            "sleep 90 && /nix/store/d1-darwin-system/sw/bin/nix-env -p /nix/var/nix/profiles/system \
+             --set /nix/store/d1-darwin-system && /nix/store/d1-darwin-system/activate; \
+             launchctl remove jacquard-guard-3"
+        );
+        assert!(crate::quote::join(&cmd).is_ok());
+        assert_eq!(
+            Guard::disarm_command_for(GuardKind::Launchd, "jacquard-guard-3"),
+            ["launchctl", "remove", "jacquard-guard-3"]
+        );
+
+        // The full guarded sequence on a darwin target.
+        let cur = Cell::new("/nix/store/d0-darwin-system");
+        let fake = Fake::new(move |argv| {
+            if argv[0] == "readlink" {
+                return ok(&format!("{}\n", cur.get()));
+            }
+            if argv[0] == "/nix/store/d1-darwin-system/activate" {
+                cur.set("/nix/store/d1-darwin-system");
+            }
+            ok("")
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        let mut o = opts(60);
+        o.kind = GuardKind::Launchd;
+        let out = guarded_activate(&a, &fake, &darwin, &to, &o).unwrap();
+        assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
+        let lines = fake.lines();
+        assert!(
+            lines[1].starts_with("launchctl submit -l jacquard-guard-1"),
+            "{lines:#?}"
+        );
+        assert!(lines[1].contains("/nix/store/d0-darwin-system/activate"));
+        assert_eq!(lines[4], "launchctl remove jacquard-guard-1");
+        // Agents and apps aren't guarded.
+        let agent: Unit = serde_json::from_str(r#"{"id":"agent","kind":"agent"}"#).unwrap();
+        assert!(
+            Guard::arm_command(GuardKind::Systemd, &agent, "g", &to, Duration::from_secs(1))
+                .is_err()
+        );
     }
 
     #[test]

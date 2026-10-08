@@ -23,6 +23,7 @@ let
     filterAttrs
     head
     length
+    optional
     listToAttrs
     mapAttrsToList
     nameValuePair
@@ -71,6 +72,10 @@ let
       # every nixos system unit with extendModules (DESIGN.md §10.2); the
       # unit is then `layered = true`. null leaves configurations as they are.
       layer ? null,
+      # Jacquard's packages by system ({ <system>.default = drv; }). Given,
+      # darwin and standalone machines get an `agent` unit (the agent as its
+      # own profile, DESIGN.md §11.2); NixOS carries it in the layer.
+      agentPackages ? null,
     }:
     let
       nixos = flake.nixosConfigurations or { };
@@ -105,6 +110,19 @@ let
         };
 
       layered = kind: layer != null && kind == "nixos";
+
+      agentUnit =
+        system:
+        optional (agentPackages != null && (agentPackages.${system} or { }) ? default) {
+          id = "agent";
+          kind = "agent";
+          attr = showAttrPath [
+            "packages"
+            system
+            "default"
+          ];
+          drvPath = agentPackages.${system}.default.drvPath;
+        };
 
       systemUnit =
         output: kind: name: cfg0:
@@ -162,7 +180,9 @@ let
       darwinMachine =
         name: cfg:
         mkMachine name "darwin" (hostSystem cfg) (
-          [ (systemUnit "darwinConfigurations" "darwin" name cfg) ] ++ map embeddedHome (homesFor name)
+          [ (systemUnit "darwinConfigurations" "darwin" name cfg) ]
+          ++ map embeddedHome (homesFor name)
+          ++ agentUnit (hostSystem cfg)
         );
 
       standaloneMachine =
@@ -170,7 +190,9 @@ let
         let
           hs = homesFor name;
         in
-        mkMachine name "standalone" (hostSystem (head hs).hc) (map standaloneHome hs);
+        mkMachine name "standalone" (hostSystem (head hs).hc) (
+          map standaloneHome hs ++ agentUnit (hostSystem (head hs).hc)
+        );
 
       all =
         builtins.mapAttrs nixosMachine nixos

@@ -3,10 +3,12 @@
 //!
 //! - [`quote`]: the one audited argv → remote-shell-string function.
 //! - [`exec`]: where commands run ([`Local`] for the agent, [`Ssh`] for push).
-//! - [`Nixos`], [`Darwin`], [`HomeManager`], [`App`]: the backends.
+//! - [`Nixos`], [`Darwin`], [`HomeManager`], [`AgentUnit`], [`App`]: the backends.
 //! - [`app::Ingress`]: app ingress (`tailscale serve`), reconciled by [`App`].
-//! - [`guard`]: arm a remote rollback timer, switch, reconnect, disarm.
+//! - [`guard`]: arm a rollback timer (systemd, user systemd or launchd),
+//!   switch, reconnect, disarm.
 
+pub mod agent;
 pub mod app;
 mod backends;
 pub mod exec;
@@ -18,6 +20,7 @@ use std::time::Duration;
 
 use jacquard_plan::{Runtime, Unit, UnitSpec};
 
+pub use agent::AgentUnit;
 pub use app::App;
 pub use backends::{Darwin, HomeManager, Nixos, SYSTEM_PROFILE};
 pub use exec::{ExecError, ExecOutput, Executor, Local, Ssh};
@@ -153,6 +156,7 @@ pub fn activator_for<'a>(
             runtime: Runtime::Native,
             ..
         } => Box::new(App::new(exec, timeout)),
+        UnitSpec::Agent {} => Box::new(AgentUnit::new(exec, timeout)),
         other => return Err(ActivateError::Unsupported(other.kind())),
     })
 }
@@ -289,9 +293,6 @@ mod tests {
             ),
             Err(ActivateError::Unsupported("app"))
         ));
-        assert!(matches!(
-            activator_for(&unit(r#"{"id":"agent","kind":"agent"}"#), &exec, t),
-            Err(ActivateError::Unsupported("agent"))
-        ));
+        assert!(activator_for(&unit(r#"{"id":"agent","kind":"agent"}"#), &exec, t).is_ok());
     }
 }

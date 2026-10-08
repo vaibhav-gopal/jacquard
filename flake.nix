@@ -57,6 +57,8 @@
             commonArgs
             // {
               inherit cargoArtifacts;
+              # jacquard-git's tests drive git on temporary repos.
+              nativeCheckInputs = [ pkgs.git ];
               JACQUARD_FLAKE = "path:${libFlake}";
               meta.mainProgram = "jacquard";
             }

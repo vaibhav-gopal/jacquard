@@ -9,7 +9,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
 use indexmap::IndexMap;
-use jacquard_tailscale::LocalApi;
+use jacquard_tailscale::{LocalApi, Peer, has_any_tag};
 
 /// Maps a peer to the fleet machine it is.
 pub trait Identify: Send + Sync + fmt::Debug {
@@ -48,14 +48,54 @@ impl Identify for Allowlist {
     }
 }
 
-/// Identifies peers with tailscaled's LocalAPI `WhoIs`.
-#[derive(Debug, Clone, Default)]
-pub struct Tailscale(pub LocalApi);
+/// The tag an agent's node must carry by default (DESIGN.md §15).
+pub const DEFAULT_AGENT_TAG: &str = "tag:jacquard";
+
+/// Identifies peers with tailscaled's LocalAPI `WhoIs`. A node counts as a
+/// fleet machine only if it carries one of `agent_tags` (user-owned and
+/// otherwise-tagged nodes are refused, and the refusal is audited).
+#[derive(Debug, Clone)]
+pub struct Tailscale {
+    /// tailscaled's LocalAPI.
+    pub api: LocalApi,
+    /// Accepted agent tags (any one suffices); empty accepts any node.
+    pub agent_tags: Vec<String>,
+}
+
+impl Tailscale {
+    /// Ask `api`, requiring [`DEFAULT_AGENT_TAG`].
+    pub fn new(api: LocalApi) -> Self {
+        Self {
+            api,
+            agent_tags: vec![DEFAULT_AGENT_TAG.to_owned()],
+        }
+    }
+
+    /// Require one of `tags` instead.
+    pub fn with_agent_tags(mut self, tags: Vec<String>) -> Self {
+        self.agent_tags = tags;
+        self
+    }
+}
+
+/// The machine `peer` is, if it carries an agent tag.
+pub fn check_peer(peer: &Peer, agent_tags: &[String]) -> Result<Option<String>, String> {
+    if has_any_tag(&peer.tags, agent_tags) {
+        Ok(Some(peer.machine.clone()))
+    } else {
+        Err(format!(
+            "{} lacks an agent tag (has [{}], needs one of [{}])",
+            peer.machine,
+            peer.tags.join(", "),
+            agent_tags.join(", ")
+        ))
+    }
+}
 
 impl Identify for Tailscale {
     fn machine(&self, peer: SocketAddr) -> Result<Option<String>, String> {
-        match self.0.whois(peer) {
-            Ok(p) => Ok(Some(p.machine)),
+        match self.api.whois(peer) {
+            Ok(p) => check_peer(&p, &self.agent_tags),
             // tailscaled doesn't know the address: not a tailnet peer.
             Err(jacquard_tailscale::Error::Status { status: 404, .. }) => Ok(None),
             Err(e) => Err(e.to_string()),
@@ -65,7 +105,40 @@ impl Identify for Tailscale {
 
 #[cfg(test)]
 mod tests {
+    use jacquard_tailscale::parse_whois;
+
     use super::*;
+
+    #[test]
+    fn whois_peers_need_an_agent_tag() {
+        let tags = vec![DEFAULT_AGENT_TAG.to_owned()];
+        let tagged = parse_whois(
+            r#"{"Node":{"Name":"vgnixmini.tail1234.ts.net.","Tags":["tag:jacquard"]},
+                "UserProfile":{"LoginName":"tagged-devices"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_peer(&tagged, &tags).unwrap().as_deref(),
+            Some("vgnixmini")
+        );
+        let owned = parse_whois(
+            r#"{"Node":{"Name":"laptop.tail1234.ts.net.","Tags":null},
+                "UserProfile":{"LoginName":"me@example.com"}}"#,
+        )
+        .unwrap();
+        let err = check_peer(&owned, &tags).unwrap_err();
+        assert!(err.contains("laptop lacks an agent tag"), "{err}");
+        let other =
+            parse_whois(r#"{"Node":{"Name":"box.ts.net.","Tags":["tag:server"]}}"#).unwrap();
+        assert!(check_peer(&other, &tags).is_err());
+        // A configured list: any one tag is enough.
+        let list = vec!["tag:fleet".to_owned(), "tag:server".to_owned()];
+        assert_eq!(check_peer(&other, &list).unwrap().as_deref(), Some("box"));
+        assert_eq!(
+            Tailscale::new(LocalApi::default()).agent_tags,
+            ["tag:jacquard"]
+        );
+    }
 
     #[test]
     fn allowlist_maps_source_ips() {

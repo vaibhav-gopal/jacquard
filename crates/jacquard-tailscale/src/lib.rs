@@ -2,8 +2,10 @@
 //! Tailscale API (devices, Services) (DESIGN.md §15).
 //!
 //! So far: [`LocalApi::whois`], which the controller uses to identify agents
-//! (no agent tokens). It speaks HTTP/1.0 over tailscaled's unix socket, so
-//! it needs no HTTP client; the parsing is platform-independent and tested.
+//! (no agent tokens; they must carry an agent tag, [`has_any_tag`]), and
+//! [`LocalApi::status`] (this node and its peers). It speaks HTTP/1.0 over
+//! tailscaled's unix socket, so it needs no HTTP client; the parsing is
+//! platform-independent and tested on canned responses.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -80,16 +82,26 @@ impl LocalApi {
     /// `GET /localapi/v0/whois?addr=<ip:port>`: the node (and user) behind
     /// a tailnet connection's remote address.
     pub fn whois(&self, addr: SocketAddr) -> Result<Peer, Error> {
-        let raw = self.get(&format!("/localapi/v0/whois?addr={addr}"))?;
+        parse_whois(&self.get_ok(&format!("/localapi/v0/whois?addr={addr}"))?)
+    }
+
+    /// `GET /localapi/v0/status`: this node and its peers.
+    pub fn status(&self) -> Result<Status, Error> {
+        parse_status(&self.get_ok("/localapi/v0/status")?)
+    }
+
+    /// GET `path`; the body of a 200 response.
+    fn get_ok(&self, path: &str) -> Result<String, Error> {
+        let raw = self.get(path)?;
         let (status, body) = parse_http(&raw)?;
-        let body = String::from_utf8_lossy(body);
+        let body = String::from_utf8_lossy(body).into_owned();
         if status != 200 {
             return Err(Error::Status {
                 status,
                 body: body.trim().to_owned(),
             });
         }
-        parse_whois(&body)
+        Ok(body)
     }
 
     #[cfg(unix)]
@@ -164,6 +176,93 @@ struct UserProfile {
     login_name: String,
 }
 
+/// One node in [`Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct NodeStatus {
+    /// The machine's hostname as it reports it.
+    #[serde(default)]
+    pub host_name: String,
+    /// Full MagicDNS name (with a trailing dot).
+    #[serde(default, rename = "DNSName")]
+    pub dns_name: String,
+    /// `linux`, `macOS`, `windows`, …
+    #[serde(default, rename = "OS")]
+    pub os: String,
+    /// Tailnet addresses.
+    #[serde(default, rename = "TailscaleIPs")]
+    pub tailscale_ips: Option<Vec<String>>,
+    /// ACL tags.
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    /// Whether the coordination server sees it online.
+    #[serde(default)]
+    pub online: bool,
+    /// When its node key expires (RFC 3339), if it does.
+    #[serde(default)]
+    pub key_expiry: Option<String>,
+}
+
+impl NodeStatus {
+    /// The short MagicDNS name (the fleet machine name), falling back to
+    /// the hostname.
+    pub fn machine(&self) -> &str {
+        match self.dns_name.split('.').next() {
+            Some(short) if !short.is_empty() => short,
+            _ => &self.host_name,
+        }
+    }
+
+    /// Its tags (none for user-owned nodes).
+    pub fn tags(&self) -> &[String] {
+        self.tags.as_deref().unwrap_or_default()
+    }
+}
+
+/// Response of `GET /localapi/v0/status` (the fields Jacquard uses).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Status {
+    /// `Running`, `NeedsLogin`, `Stopped`, …
+    #[serde(default)]
+    pub backend_state: String,
+    /// This node.
+    #[serde(rename = "Self")]
+    pub self_node: Option<NodeStatus>,
+    /// Peers by node key.
+    #[serde(default)]
+    pub peer: Option<indexmap::IndexMap<String, NodeStatus>>,
+    /// The tailnet's MagicDNS suffix (`tail1234.ts.net`).
+    #[serde(default, rename = "MagicDNSSuffix")]
+    pub magic_dns_suffix: String,
+}
+
+impl Status {
+    /// Peers, in the order tailscaled listed them.
+    pub fn peers(&self) -> impl Iterator<Item = &NodeStatus> {
+        self.peer.iter().flat_map(|p| p.values())
+    }
+
+    /// The peer (or this node) whose machine name is `machine`.
+    pub fn node(&self, machine: &str) -> Option<&NodeStatus> {
+        self.self_node
+            .iter()
+            .chain(self.peers())
+            .find(|n| n.machine() == machine)
+    }
+}
+
+/// Parse a `status` response body.
+pub fn parse_status(body: &str) -> Result<Status, Error> {
+    Ok(serde_json::from_str(body)?)
+}
+
+/// Whether `tags` include one of `required` (an empty `required` accepts
+/// any node).
+pub fn has_any_tag(tags: &[String], required: &[String]) -> bool {
+    required.is_empty() || tags.iter().any(|t| required.contains(t))
+}
+
 /// Parse a `whois` response body.
 pub fn parse_whois(body: &str) -> Result<Peer, Error> {
     let r: WhoIsResponse = serde_json::from_str(body)?;
@@ -229,6 +328,54 @@ mod tests {
         assert_eq!(p.machine, "box");
         assert!(parse_whois(r#"{"Node":{"Name":""}}"#).is_err());
         assert!(parse_whois("not json").is_err());
+    }
+
+    /// Trimmed from a real `tailscale status --json` (same shape as the
+    /// LocalAPI's `/localapi/v0/status`).
+    const STATUS: &str = r#"{
+      "Version": "1.88.1", "BackendState": "Running",
+      "Self": { "ID": "n1", "HostName": "vgnixmini", "DNSName": "vgnixmini.tail1234.ts.net.",
+                "OS": "linux", "TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+                "Tags": ["tag:jacquard"], "Online": true },
+      "MagicDNSSuffix": "tail1234.ts.net",
+      "Peer": {
+        "nodekey:aa": { "HostName": "Vaibhavs-MacBook", "DNSName": "vgmacbook.tail1234.ts.net.",
+                        "OS": "macOS", "TailscaleIPs": ["100.64.0.9"], "Tags": null,
+                        "Online": false, "KeyExpiry": "2026-12-01T00:00:00Z" },
+        "nodekey:bb": { "HostName": "phone", "DNSName": "", "OS": "iOS", "Online": true }
+      }
+    }"#;
+
+    #[test]
+    fn parses_status() {
+        let s = parse_status(STATUS).unwrap();
+        assert_eq!(s.backend_state, "Running");
+        assert_eq!(s.magic_dns_suffix, "tail1234.ts.net");
+        let me = s.self_node.as_ref().unwrap();
+        assert_eq!((me.machine(), me.online), ("vgnixmini", true));
+        assert_eq!(me.tags(), ["tag:jacquard"]);
+        let names: Vec<&str> = s.peers().map(NodeStatus::machine).collect();
+        assert_eq!(names, ["vgmacbook", "phone"]);
+        let mac = s.node("vgmacbook").unwrap();
+        assert!(!mac.online && mac.tags().is_empty());
+        assert_eq!(mac.key_expiry.as_deref(), Some("2026-12-01T00:00:00Z"));
+        assert_eq!(s.node("vgnixmini").unwrap().os, "linux");
+        assert!(s.node("ghost").is_none());
+        // A stopped tailscaled has no Self and no peers.
+        let off = parse_status(r#"{"BackendState":"Stopped","Self":null,"Peer":null}"#).unwrap();
+        assert!(off.self_node.is_none() && off.peers().next().is_none());
+        assert!(parse_status("[]").is_err());
+    }
+
+    #[test]
+    fn tag_checks() {
+        let p = parse_whois(TAGGED).unwrap();
+        let req = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(has_any_tag(&p.tags, &req(&["tag:jacquard"])));
+        assert!(has_any_tag(&p.tags, &req(&["tag:other", "tag:server"])));
+        assert!(!has_any_tag(&p.tags, &req(&["tag:other"])));
+        assert!(!has_any_tag(&[], &req(&["tag:jacquard"])));
+        assert!(has_any_tag(&[], &[]));
     }
 
     #[test]

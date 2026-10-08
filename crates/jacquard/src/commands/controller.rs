@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use indexmap::IndexMap;
-use jacquard_controller::{Allowlist, Config, DB_FILE, Identify, Store, Tailscale, release};
+use jacquard_controller::{
+    Allowlist, Builders, Config, DB_FILE, DEFAULT_AGENT_TAG, Identify, Store, Tailscale, release,
+};
 use jacquard_tailscale::LocalApi;
 
 use super::Result;
@@ -24,9 +25,9 @@ pub(crate) struct ControllerArgs {
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Action {
-    /// Record a manual release of prebuilt system closures (bootstrap,
-    /// recovery, tests). Needs write access to the state directory; the
-    /// paths must be in this machine's store (the cache serves them).
+    /// Record a manual release of prebuilt closures (bootstrap, recovery,
+    /// tests). Needs write access to the state directory; the paths must
+    /// be in this machine's store (the cache serves them).
     Release(ReleaseArgs),
 }
 
@@ -38,7 +39,18 @@ pub(crate) struct ServeArgs {
     #[arg(long, value_name = "FLAKEREF")]
     pub(crate) machines: Option<String>,
 
-    /// Seconds between polls of the machine source.
+    /// Deployments repo flake to poll too: its `app:<name>` units join
+    /// each release. Needs `--machines`.
+    #[arg(long, value_name = "FLAKEREF", requires = "machines")]
+    pub(crate) deployments: Option<String>,
+
+    /// Remote builder for a system, `system=store-uri` (e.g.
+    /// `aarch64-linux=ssh-ng://vgkraken`), repeatable. Machines whose
+    /// builder is unreachable wait; the rest of the release proceeds.
+    #[arg(long = "builder", value_name = "SYSTEM=URI")]
+    pub(crate) builders: Vec<String>,
+
+    /// Seconds between polls of the sources.
     #[arg(long, default_value_t = 60, value_name = "SECS")]
     pub(crate) poll_interval: u64,
 
@@ -59,6 +71,11 @@ pub(crate) struct ServeArgs {
     #[arg(long, default_value = jacquard_tailscale::DEFAULT_SOCKET, value_name = "PATH")]
     pub(crate) tailscale_socket: PathBuf,
 
+    /// A Tailscale tag agents' nodes must carry (any one of these),
+    /// repeatable.
+    #[arg(long = "agent-tag", value_name = "TAG", default_values_t = [DEFAULT_AGENT_TAG.to_owned()])]
+    pub(crate) agent_tags: Vec<String>,
+
     /// Longest long-poll an agent may ask for, in seconds.
     #[arg(long, default_value_t = 300, value_name = "SECS")]
     pub(crate) max_wait: u64,
@@ -76,7 +93,8 @@ pub(crate) struct ServeArgs {
 /// Arguments for `jacquard controller release`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ReleaseArgs {
-    /// `machine=/nix/store/…-nixos-system-…`, repeatable.
+    /// `machine[:unit]=/nix/store/…`, repeatable; `unit` is `system` (the
+    /// default), `agent` or `app:<name>`.
     #[arg(long = "store-path", value_name = "MACHINE=PATH", required = true)]
     pub(crate) store_paths: Vec<String>,
 
@@ -93,27 +111,30 @@ pub(crate) fn run(args: &ControllerArgs) -> Result<ExitCode> {
 }
 
 fn manual(args: &ReleaseArgs) -> Result<ExitCode> {
-    let mut paths = IndexMap::new();
-    for e in &args.store_paths {
-        let (m, p) = e
-            .split_once('=')
-            .ok_or_else(|| format!("expected machine=path, got {e:?}"))?;
-        paths.insert(m.to_owned(), p.to_owned());
-    }
+    let entries = args
+        .store_paths
+        .iter()
+        .map(|e| release::parse_manual(e))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut store = Store::open(&args.state_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
-    let id = release::manual_release(&mut store, &paths).map_err(|e| e.to_string())?;
+    let id = release::manual_release(&mut store, &entries).map_err(|e| e.to_string())?;
     println!("release {id}");
     Ok(ExitCode::SUCCESS)
 }
 
 fn serve(args: &ServeArgs) -> Result<ExitCode> {
     let identity: Box<dyn Identify> = if args.allow.is_empty() {
-        Box::new(Tailscale(LocalApi::new(&args.tailscale_socket)))
+        Box::new(
+            Tailscale::new(LocalApi::new(&args.tailscale_socket))
+                .with_agent_tags(args.agent_tags.clone()),
+        )
     } else {
         Box::new(Allowlist::parse(&args.allow)?)
     };
     let cfg = Config {
         machines: args.machines.clone(),
+        deployments: args.deployments.clone(),
+        builders: Builders::parse(&args.builders)?,
         lib_flake: args
             .jacquard_flake
             .clone()

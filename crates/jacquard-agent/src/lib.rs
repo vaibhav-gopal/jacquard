@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jacquard_activate::guard::{GuardOptions, Outcome, guarded_activate};
+use jacquard_activate::guard::{GuardKind, GuardOptions, Outcome, guarded_activate};
 use jacquard_activate::{
-    Activator, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
+    Activator, AgentUnit, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
 };
 use jacquard_api::{Desired, DesiredUnit, Report, UnitOutcome, UnitReport};
 use jacquard_nix::Nix;
@@ -313,7 +313,12 @@ fn apply_unit(
     let err = |e: &dyn std::fmt::Display| Step::Error(e.to_string());
     let path = StorePath::new(du.path.as_str()).map_err(|e| err(&e))?;
     let unit = &du.unit;
-    let activator = activator_for(unit, &Local, cfg.step_timeout).map_err(|e| err(&e))?;
+    let activator: Box<dyn Activator> = if matches!(unit.spec, UnitSpec::Agent {}) {
+        // Its own unit: set the profile, then exit and be restarted.
+        Box::new(AgentUnit::new(&Local, cfg.step_timeout).deferred_restart())
+    } else {
+        activator_for(unit, &Local, cfg.step_timeout).map_err(|e| err(&e))?
+    };
     if activator.current(unit).map_err(|e| err(&e))?.as_ref() == Some(&path) {
         return Ok(done(UnitOutcome::Unchanged, ""));
     }
@@ -333,12 +338,21 @@ fn apply_unit(
     let _ = state.save(&cfg.state_dir);
     let rollback = policy.rollback == RollbackPolicy::OnFailure;
 
-    let result = if matches!(unit.spec, UnitSpec::Nixos { .. }) {
+    // System units switch behind the guard; home-manager units run as
+    // their user and are guarded in push mode only.
+    let guard = match unit.spec {
+        UnitSpec::Nixos { .. } | UnitSpec::Darwin {} => {
+            GuardKind::for_unit(unit, cfg!(target_os = "macos"))
+        }
+        _ => None,
+    };
+    let result = if let Some(kind) = guard {
         let window = cfg
             .guard_timeout
             .unwrap_or(Duration::from_secs(policy.connectivity_timeout));
         let opts = GuardOptions {
             name: guard_name(),
+            kind,
             window,
             retry: Duration::from_secs(2),
             rollback_on_failure: rollback,
@@ -348,7 +362,10 @@ fn apply_unit(
             .map_err(|e| err(&e))?;
         guarded_result(activator.as_ref(), unit, outcome, rollback, window)
     } else {
-        unguarded(activator.as_ref(), unit, &path, rollback).map_err(|e| err(&e))?
+        let mut r = unguarded(activator.as_ref(), unit, &path, rollback).map_err(|e| err(&e))?;
+        // A new agent generation takes over once this process exits.
+        r.switched = matches!(unit.spec, UnitSpec::Agent {}) && r.outcome == UnitOutcome::Activated;
+        r
     };
     if result.outcome == UnitOutcome::Activated {
         state.failed.retain(|p| p != path.as_str());
