@@ -233,6 +233,76 @@ fn find_previous_skips_locks_with_the_same_pin() {
 }
 
 #[test]
+fn stage_guard_sees_changes_outside_the_input() {
+    // previous → current bumped alfred *and* nixpkgs, and added two inputs:
+    // an alfred-only bump must not look like that.
+    assert_eq!(
+        previous().changed_outside(&current(), "alfred").unwrap(),
+        ["nixpkgs", "nixpkgs-jacquard", "secrets"]
+    );
+    // A clean alfred bump: only alfred's subtree differs (with renamed keys).
+    let mut bumped = previous();
+    bumped.splice_input("alfred", &current()).unwrap();
+    assert!(
+        previous()
+            .changed_outside(&bumped, "alfred")
+            .unwrap()
+            .is_empty()
+    );
+    // Key renames alone are not changes.
+    assert!(
+        current()
+            .changed_outside(&previous(), "jacquard")
+            .unwrap()
+            .contains(&"nixpkgs".to_owned())
+    );
+    let mut renamed = current();
+    let crane = renamed.nodes.shift_remove("crane_2").unwrap();
+    renamed.nodes.insert("crane_7".into(), crane);
+    renamed.nodes["jacquard"]
+        .inputs
+        .insert("crane".into(), InputRef::Node("crane_7".into()));
+    assert!(
+        current()
+            .changed_outside(&renamed, "alfred")
+            .unwrap()
+            .is_empty()
+    );
+    // An added input is a change too.
+    let mut added = current();
+    added.nodes["root"]
+        .inputs
+        .insert("extra".into(), InputRef::Node("systems".into()));
+    assert_eq!(
+        current().changed_outside(&added, "alfred").unwrap(),
+        ["extra"]
+    );
+}
+
+#[test]
+fn upstreams_of_github_and_git_inputs() {
+    let lock = current();
+    let up = lock.upstream("alfred").unwrap().unwrap();
+    assert_eq!(up.url, "https://github.com/vaibhav-gopal/alfred.git");
+    assert_eq!(up.reference, None);
+    assert_eq!(up.github, Some(("vaibhav-gopal".into(), "alfred".into())));
+    // A path input has no upstream to poll.
+    assert_eq!(lock.upstream("secrets").unwrap(), None);
+    let mut git = current();
+    git.nodes["alfred"].original = Some(
+        serde_json::json!({ "type": "git", "url": "file:///srv/alfred", "ref": "main" })
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let up = git.upstream("alfred").unwrap().unwrap();
+    assert_eq!(
+        (up.url.as_str(), up.reference.as_deref(), up.github),
+        ("file:///srv/alfred", Some("main"), None)
+    );
+}
+
+#[test]
 fn rejects_other_versions_and_dangling_refs() {
     let v6 = CURRENT.replace("\"version\": 7", "\"version\": 6");
     assert!(matches!(FlakeLock::parse(&v6), Err(LockError::Version(6))));

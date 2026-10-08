@@ -10,11 +10,32 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use jacquard_api::{Desired, Event, MachineDesired, MachineState, ReleaseInfo, Report, Status};
+use jacquard_api::{
+    Desired, Event, MachineDesired, MachineState, ReleaseInfo, Report, RolloutInfo, Status,
+};
 use jacquard_plan::Plan;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Error;
+use crate::rollout::{self, Gate, RolloutState};
+
+/// The desired state last released to `machine` (see [`Store::desired`]).
+pub(crate) fn released_desired(
+    conn: &Connection,
+    machine: &str,
+) -> Result<Option<MachineDesired>, Error> {
+    let d: Option<String> = conn
+        .query_row(
+            "SELECT m.desired FROM release_machines m
+             LEFT JOIN rollouts r ON r.release = m.release AND r.machine = m.machine
+             WHERE m.machine = ?1 AND (r.state IS NULL OR r.state = 'released')
+             ORDER BY m.release DESC LIMIT 1",
+            [machine],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(d.map(|d| serde_json::from_str(&d)).transpose()?)
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS releases (
@@ -47,13 +68,27 @@ CREATE TABLE IF NOT EXISTS events (
   outcome TEXT NOT NULL,
   detail TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rollouts (
+  release INTEGER NOT NULL REFERENCES releases(id),
+  machine TEXT NOT NULL,
+  state TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  wave INTEGER NOT NULL,
+  changed INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (release, machine)
+);
+CREATE TABLE IF NOT EXISTS seen (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
   BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 ";
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
@@ -62,7 +97,7 @@ fn now() -> i64 {
 /// A connection to the controller database.
 #[derive(Debug)]
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// The newest release, as the poller needs it.
@@ -114,17 +149,42 @@ impl Store {
             .optional()?)
     }
 
+    /// What a poller last saw under `key` (a source's locked ref or commit,
+    /// a watched input's upstream commit, a schedule's last run).
+    pub fn seen(&self, key: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM seen WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Record what a poller saw under `key`.
+    pub fn set_seen(&self, key: &str, value: &str) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO seen (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     /// The newest release with its plan and desired state.
     pub fn latest(&self) -> Result<Option<Latest>, Error> {
-        let row: Option<(i64, String)> = self
+        let id: Option<i64> = self
             .conn
-            .query_row(
-                "SELECT id, plan FROM releases ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT max(id) FROM releases", [], |r| r.get(0))?;
+        id.map_or(Ok(None), |id| self.release(id))
+    }
+
+    /// Release `id` with its plan and desired state.
+    pub fn release(&self, id: i64) -> Result<Option<Latest>, Error> {
+        let plan: Option<String> = self
+            .conn
+            .query_row("SELECT plan FROM releases WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?;
-        let Some((id, plan)) = row else {
+        let Some(plan) = plan else {
             return Ok(None);
         };
         let mut stmt = self.conn.prepare(
@@ -145,7 +205,9 @@ impl Store {
         }))
     }
 
-    /// Record a release (and its audit event) atomically; returns its id.
+    /// Record a release, its rollout per machine (`gate`, DESIGN.md §13.5)
+    /// and its audit event atomically; returns its id. The first wave
+    /// starts at once.
     pub fn create_release(
         &mut self,
         trigger: &str,
@@ -153,6 +215,7 @@ impl Store {
         source: Option<&str>,
         plan: &Plan,
         machines: &IndexMap<String, MachineDesired>,
+        gate: Gate,
     ) -> Result<i64, Error> {
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -160,34 +223,64 @@ impl Store {
             params![now(), trigger, source, serde_json::to_string(plan)?],
         )?;
         let id = tx.last_insert_rowid();
+        let mut held = Vec::new();
         for (machine, desired) in machines {
+            // Before inserting: a row without a rollout counts as released.
+            let current = released_desired(&tx, machine)?;
             tx.execute(
                 "INSERT INTO release_machines (release, machine, desired) VALUES (?1, ?2, ?3)",
                 params![id, machine, serde_json::to_string(desired)?],
             )?;
+            let changed = current.as_ref() != Some(desired);
+            let (state, mode) = rollout::initial(&desired.policy, changed, gate);
+            // A newer release replaces whatever was still waiting.
+            tx.execute(
+                "UPDATE rollouts SET state = 'superseded', updated_at = ?1
+                 WHERE machine = ?2 AND release < ?3 AND state IN ('waiting', 'pending')",
+                params![now(), machine, id],
+            )?;
+            tx.execute(
+                "INSERT INTO rollouts (release, machine, state, mode, wave, changed, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    machine,
+                    state.as_str(),
+                    rollout::mode_str(mode),
+                    desired.policy.wave,
+                    changed,
+                    now()
+                ],
+            )?;
+            if state != RolloutState::Released {
+                held.push(format!("{machine} {}", state.as_str()));
+            }
         }
         let names: Vec<&str> = machines.keys().map(String::as_str).collect();
+        let mut detail = format!("{trigger}: {}", names.join(", "));
+        if !held.is_empty() {
+            detail.push_str(&format!(" ({})", held.join(", ")));
+        }
         tx.execute(
             "INSERT INTO events (at, kind, actor, target, outcome, detail) VALUES (?1, 'release', ?2, ?3, 'ok', ?4)",
-            params![
-                now(),
-                actor,
-                id.to_string(),
-                format!("{trigger}: {}", names.join(", "))
-            ],
+            params![now(), actor, id.to_string(), detail],
         )?;
         tx.commit()?;
+        self.advance_waves()?;
         Ok(id)
     }
 
-    /// The newest release's desired state for `machine`, if newer than
-    /// `since`.
+    /// The newest release *released* to `machine` (rollout `released`, or
+    /// no rollout row: releases from before rollouts existed), if newer
+    /// than `since`.
     pub fn desired(&self, machine: &str, since: Option<i64>) -> Result<Option<Desired>, Error> {
         let row: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT release, desired FROM release_machines WHERE machine = ?1 AND release > ?2
-                 ORDER BY release DESC LIMIT 1",
+                "SELECT m.release, m.desired FROM release_machines m
+                 LEFT JOIN rollouts r ON r.release = m.release AND r.machine = m.machine
+                 WHERE m.machine = ?1 AND m.release > ?2 AND (r.state IS NULL OR r.state = 'released')
+                 ORDER BY m.release DESC LIMIT 1",
                 params![machine, since.unwrap_or(0)],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -235,7 +328,10 @@ impl Store {
             &report.release.to_string(),
             if report.healthy { "ok" } else { "failed" },
             &units.join(" "),
-        )
+        )?;
+        // A healthy report may let the next wave start.
+        self.advance_waves()?;
+        Ok(())
     }
 
     /// Releases, machine status and recent events.
@@ -283,10 +379,27 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT release, machine, state, mode, wave FROM rollouts
+             WHERE release > (SELECT coalesce(max(id), 0) - 20 FROM releases)
+             ORDER BY release DESC, rowid",
+        )?;
+        let rollouts = stmt
+            .query_map([], |r| {
+                Ok(RolloutInfo {
+                    release: r.get(0)?,
+                    machine: r.get(1)?,
+                    state: r.get(2)?,
+                    mode: r.get(3)?,
+                    wave: r.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
         Ok(Status {
             releases,
             machines,
             events,
+            rollouts,
         })
     }
 
@@ -334,10 +447,19 @@ pub(crate) mod tests {
         let mut m = IndexMap::new();
         m.insert("box".to_owned(), desired("/nix/store/a"));
         let r1 = s
-            .create_release("poll", "controller", Some("github:a/b/r1"), &plan, &m)
+            .create_release(
+                "poll",
+                "controller",
+                Some("github:a/b/r1"),
+                &plan,
+                &m,
+                Gate::Policy,
+            )
             .unwrap();
         m.insert("box".to_owned(), desired("/nix/store/b"));
-        let r2 = s.create_release("manual", "cli", None, &plan, &m).unwrap();
+        let r2 = s
+            .create_release("manual", "cli", None, &plan, &m, Gate::Immediate)
+            .unwrap();
         assert!(r2 > r1);
 
         // Long-poll semantics: only the newest, and only if newer than `since`.
@@ -350,6 +472,15 @@ pub(crate) mod tests {
         assert!(s.desired("box", Some(r2)).unwrap().is_none());
         assert!(s.desired("other", None).unwrap().is_none());
         assert_eq!(s.latest_source().unwrap().as_deref(), Some("github:a/b/r1"));
+        assert_eq!(s.seen("machines").unwrap(), None);
+        s.set_seen("machines", "x").unwrap();
+        s.set_seen("machines", "y").unwrap();
+        assert_eq!(s.seen("machines").unwrap().as_deref(), Some("y"));
+        assert_eq!(
+            s.release(r1).unwrap().unwrap().machines["box"],
+            desired("/nix/store/a")
+        );
+        assert!(s.release(999).unwrap().is_none());
         let latest = s.latest().unwrap().unwrap();
         assert_eq!(latest.id, r2);
         assert_eq!(latest.machines["box"], desired("/nix/store/b"));

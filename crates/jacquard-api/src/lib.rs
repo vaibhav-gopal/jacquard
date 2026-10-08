@@ -7,6 +7,8 @@
 //! | `POST /api/v1/report` | [`Report`] from an agent |
 //! | `GET /api/v1/ping` | an agent checks it can reach the controller (the connectivity guard) |
 //! | `GET /api/v1/status` | [`Status`] |
+//! | `POST /api/v1/approve` | [`ApproveRequest`] → [`ApproveResponse`] (loopback only until people have identities) |
+//! | `POST /api/v1/rollback` | [`RollbackRequest`] → [`RollbackResponse`] (loopback only) |
 
 use jacquard_plan::{Policy, Unit};
 use serde::{Deserialize, Serialize};
@@ -141,6 +143,22 @@ pub struct Event {
     pub detail: String,
 }
 
+/// Where a release stands on one machine (DESIGN.md §13.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolloutInfo {
+    /// The release.
+    pub release: i64,
+    /// The machine.
+    pub machine: String,
+    /// `released`, `waiting` (for an earlier wave), `pending` (approval or
+    /// `manual`), or `superseded` (a newer release replaced it).
+    pub state: String,
+    /// The policy mode applied: `auto`, `approve` or `manual`.
+    pub mode: String,
+    /// Rollout wave.
+    pub wave: u32,
+}
+
 /// Response of `GET /api/v1/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -150,6 +168,51 @@ pub struct Status {
     pub machines: Vec<MachineState>,
     /// Recent audit events, newest first.
     pub events: Vec<Event>,
+    /// Rollout state of the recent releases, newest first.
+    #[serde(default)]
+    pub rollouts: Vec<RolloutInfo>,
+}
+
+/// Body of `POST /api/v1/approve` (`jacquard approve`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveRequest {
+    /// The release.
+    pub release: i64,
+    /// Machines to approve; empty = every pending machine of the release.
+    #[serde(default)]
+    pub machines: Vec<String>,
+}
+
+/// Response of `POST /api/v1/approve`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveResponse {
+    /// Machines released by this approval.
+    pub approved: Vec<String>,
+}
+
+/// Body of `POST /api/v1/rollback` (`jacquard rollback`): exactly one of
+/// the two scopes (DESIGN.md §14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackRequest {
+    /// Lock-splice this deployments-repo input back to its previous pin.
+    #[serde(default)]
+    pub input: Option<String>,
+    /// Make this older release desired again.
+    #[serde(default)]
+    pub release: Option<i64>,
+}
+
+/// Response of `POST /api/v1/rollback`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackResponse {
+    /// `released`, `up-to-date`, `blocked` or `abandoned`.
+    pub outcome: String,
+    /// The new release, if one was made.
+    #[serde(default)]
+    pub release: Option<i64>,
+    /// Why, for anything but `released`.
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[cfg(test)]

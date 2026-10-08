@@ -252,12 +252,14 @@ dependencies = [
  "indexmap",
  "jacquard-activate",
  "jacquard-agent",
+ "jacquard-api",
  "jacquard-controller",
  "jacquard-nix",
  "jacquard-plan",
  "jacquard-tailscale",
  "serde",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -302,6 +304,7 @@ dependencies = [
  "indexmap",
  "jacquard-activate",
  "jacquard-api",
+ "jacquard-git",
  "jacquard-nix",
  "jacquard-plan",
  "jacquard-tailscale",
@@ -315,6 +318,7 @@ dependencies = [
 name = "jacquard-git"
 version = "0.0.0"
 dependencies = [
+ "jacquard-nix",
  "thiserror",
 ]
 
