@@ -80,7 +80,8 @@ fn long_poll_report_and_identity() {
             log: String::new(),
         })
         .unwrap();
-    let status = store.status().unwrap();
+    let status = client.status().unwrap();
+    assert_eq!(status.latest.as_ref().map(|l| l.release), Some(3));
     assert_eq!(status.machines[0].machine, "box");
     assert_eq!(status.machines[0].release, 3);
 

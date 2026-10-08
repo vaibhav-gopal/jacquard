@@ -28,6 +28,12 @@ enum Command {
     /// Validate app manifests and/or a deployments repo; `--fix-lock`
     /// assigns ports in `jacquard.lock`.
     Check(commands::check::CheckArgs),
+    /// Compare active and desired generations per unit; flag a missing
+    /// Jacquard layer.
+    Drift(commands::drift::DriftArgs),
+    /// Put an app on a machine (edits the deployments repo's
+    /// `placement.toml`, keeping comments).
+    Place(commands::place::PlaceArgs),
     /// Run a project's app manifest locally.
     Dev(commands::dev::DevArgs),
     /// The controller daemon: polls the machine source, creates releases,
@@ -45,6 +51,8 @@ fn main() -> ExitCode {
         Command::Deploy(args) => commands::deploy::run(args),
         Command::Check(args) => commands::check::run(args),
         Command::Dev(args) => commands::dev::run(args),
+        Command::Drift(args) => commands::drift::run(args),
+        Command::Place(args) => commands::place::run(args),
         Command::Controller(args) => commands::controller::run(args),
         Command::Agent(args) => commands::agent::run(args),
     };

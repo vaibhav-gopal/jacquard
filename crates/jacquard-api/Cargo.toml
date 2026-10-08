@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+indexmap.workspace = true
 jacquard-plan.workspace = true
 serde.workspace = true
 

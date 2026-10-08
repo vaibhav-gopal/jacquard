@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, Outcome};
+use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, HEALTH_SETTLE, Outcome};
 use jacquard_activate::{
     ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
     activator_for,
@@ -370,6 +370,7 @@ fn deploy(
         kind,
         window,
         retry: Duration::from_secs(2),
+        settle: HEALTH_SETTLE,
         rollback_on_failure: policy.rollback == RollbackPolicy::OnFailure,
     };
     lines.push(format!(

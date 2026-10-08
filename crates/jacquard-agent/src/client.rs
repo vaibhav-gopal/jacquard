@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use jacquard_api::{Desired, PREFIX, Report};
+use jacquard_api::{Desired, PREFIX, Report, Status};
 
 /// Connection settings for one controller.
 #[derive(Debug, Clone)]
@@ -73,6 +73,20 @@ impl Client {
             .map_err(|e| format!("GET {url}: {e}"))?;
         match resp.status().as_u16() {
             200 => Ok(()),
+            code => Err(format!("GET {url}: HTTP {code}: {}", body(&mut resp))),
+        }
+    }
+
+    /// `GET /api/v1/status` (open to loopback and fleet machines).
+    pub fn status(&self) -> Result<Status, String> {
+        let url = self.url("/status");
+        let mut resp = agent(Duration::from_secs(30))
+            .get(&url)
+            .call()
+            .map_err(|e| format!("GET {url}: {e}"))?;
+        match resp.status().as_u16() {
+            200 => serde_json::from_str(&body(&mut resp))
+                .map_err(|e| format!("GET {url}: bad response: {e}")),
             code => Err(format!("GET {url}: HTTP {code}: {}", body(&mut resp))),
         }
     }

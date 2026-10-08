@@ -10,7 +10,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use jacquard_api::{Desired, Event, MachineDesired, MachineState, ReleaseInfo, Report, Status};
+use jacquard_api::{
+    Desired, Event, Latest as LatestDesired, MachineDesired, MachineState, ReleaseInfo, Report,
+    Status,
+};
 use jacquard_plan::Plan;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -312,7 +315,20 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let latest = self.latest()?.map(|l| LatestDesired {
+            release: l.id,
+            addresses: l
+                .machines
+                .keys()
+                .map(|m| {
+                    let address = l.plan.machines.get(m).map_or(m, |p| &p.address);
+                    (m.clone(), address.clone())
+                })
+                .collect(),
+            machines: l.machines,
+        });
         Ok(Status {
+            latest,
             releases,
             machines,
             events,
@@ -398,6 +414,10 @@ pub(crate) mod tests {
         })
         .unwrap();
         let st = s.status().unwrap();
+        let latest = st.latest.as_ref().unwrap();
+        assert_eq!(latest.release, r2);
+        assert_eq!(latest.machines["box"], desired("/nix/store/b"));
+        assert_eq!(latest.addresses["box"], "box");
         assert_eq!(st.releases.len(), 2);
         assert_eq!(st.machines[0].release, r2);
         assert!(st.machines[0].healthy);

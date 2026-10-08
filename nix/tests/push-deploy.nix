@@ -8,6 +8,9 @@
 #    layer): the switch happens and jacquard-agent.service exists.
 # 2. Push a config whose firewall drops new SSH connections: the deployer
 #    can't reconnect, and the target rolls itself back within the window.
+# 3. Push a config whose service fails just after the switch: it switches
+#    and reconnects, but the system is degraded, so the deployer rolls it
+#    back (§13.6 step 5).
 #
 # Closures are prebuilt (`--store-path`): evaluating a flake inside the VM
 # would need nixpkgs offline. Evaluation and build are covered elsewhere.
@@ -63,6 +66,25 @@ pkgs.testers.runNixOSTest {
                 }
               ];
             }).config.system.build.toplevel;
+          # A generation that switches fine, then a unit fails a second
+          # later (after the switch's own failed-unit check, within the
+          # deployer's health settle time).
+          jacquardUnhealthy =
+            (extendModules {
+              modules = [
+                {
+                  environment.etc."jacquard-test".text = "unhealthy";
+                  systemd.services.jacquard-fails.serviceConfig = {
+                    Type = "oneshot";
+                    ExecStart = "/run/current-system/sw/bin/false";
+                  };
+                  systemd.timers.jacquard-fails = {
+                    wantedBy = [ "timers.target" ];
+                    timerConfig.OnActiveSec = "1s";
+                  };
+                }
+              ];
+            }).config.system.build.toplevel;
         };
       };
 
@@ -74,6 +96,7 @@ pkgs.testers.runNixOSTest {
         virtualisation.additionalPaths = [
           nodes.target.system.build.jacquardV2
           nodes.target.system.build.jacquardBroken
+          nodes.target.system.build.jacquardUnhealthy
         ];
         programs.ssh.extraConfig = ''
           Host target
@@ -89,6 +112,7 @@ pkgs.testers.runNixOSTest {
     let
       v2 = nodes.target.system.build.jacquardV2;
       broken = nodes.target.system.build.jacquardBroken;
+      unhealthy = nodes.target.system.build.jacquardUnhealthy;
       deploy =
         path: "jacquard deploy target --push --store-path ${path} --guard-timeout ${toString guardWindow}";
     in
@@ -108,7 +132,9 @@ pkgs.testers.runNixOSTest {
           assert current() == before
 
       with subtest("push deploy switches to the layered generation"):
-          print(deployer.succeed("${deploy v2} 2>&1"))
+          out = deployer.succeed("${deploy v2} 2>&1")
+          print(out)
+          assert "health    running" in out, out
           assert current() == "${v2}", current()
           target.succeed('test "$(readlink -e /nix/var/nix/profiles/system)" = ${v2}')
           target.succeed("grep -qx v2 /etc/jacquard-test")
@@ -133,5 +159,14 @@ pkgs.testers.runNixOSTest {
           target.succeed("grep -qx v2 /etc/jacquard-test")
           target.succeed("journalctl -b | grep -q 'Jacquard connectivity guard'")
           deployer.wait_until_succeeds("ssh target true", timeout=60)
+
+      with subtest("an unhealthy generation is rolled back"):
+          out = deployer.fail("${deploy unhealthy} 2>&1")
+          print(out)
+          assert "health    FAILED" in out and "jacquard-fails.service" in out, out
+          assert "rollback  ROLLED BACK to ${v2} (unhealthy)" in out, out
+          assert current() == "${v2}", current()
+          target.succeed('test "$(readlink -e /nix/var/nix/profiles/system)" = ${v2}')
+          target.succeed("grep -qx v2 /etc/jacquard-test")
     '';
 }

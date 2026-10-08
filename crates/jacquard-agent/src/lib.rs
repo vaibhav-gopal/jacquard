@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jacquard_activate::guard::{GuardKind, GuardOptions, Outcome, guarded_activate};
+use jacquard_activate::guard::{GuardKind, GuardOptions, HEALTH_SETTLE, Outcome, guarded_activate};
 use jacquard_activate::{
     Activator, AgentUnit, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
 };
@@ -355,6 +355,7 @@ fn apply_unit(
             kind,
             window,
             retry: Duration::from_secs(2),
+            settle: HEALTH_SETTLE,
             rollback_on_failure: rollback,
         };
         let reach = Reachable { client };

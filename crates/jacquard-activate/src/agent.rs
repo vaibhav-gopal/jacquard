@@ -30,6 +30,30 @@ pub const AGENT_LABEL: &str = "dev.jacquard.agent";
 /// How long [`Activator::verify`] waits for the restarted service.
 const START_WAIT: Duration = Duration::from_secs(30);
 
+/// Where the Jacquard layer's agent unit lives when the layer is installed
+/// (DESIGN.md §10.2): in the active NixOS generation, or as a launchd plist.
+pub fn layer_marker(darwin: bool) -> String {
+    if darwin {
+        format!("/Library/LaunchDaemons/{AGENT_LABEL}.plist")
+    } else {
+        format!("/run/current-system/etc/systemd/system/{AGENT_SERVICE}")
+    }
+}
+
+/// Whether the Jacquard layer is installed on `exec`'s machine: its agent
+/// unit is a regular file (a masked unit, `/dev/null`, doesn't count).
+/// `false` after e.g. a plain `nixos-rebuild switch` from the machine
+/// source, which drops the layer (and the agent with it).
+pub fn layer_installed(
+    exec: &dyn Executor,
+    darwin: bool,
+    timeout: Duration,
+) -> Result<bool, ActivateError> {
+    Ok(exec
+        .run(&argv(&["test", "-f", &layer_marker(darwin)]), timeout)?
+        .success())
+}
+
 /// The `agent` activator. Runs as root.
 #[derive(Debug, Clone, Copy)]
 pub struct AgentUnit<'a> {
@@ -177,6 +201,22 @@ mod tests {
         assert_eq!(
             mac.lines().last().map(String::as_str),
             Some("launchctl kickstart -k system/dev.jacquard.agent")
+        );
+    }
+
+    #[test]
+    fn detects_a_missing_layer() {
+        let gone = Fake::new(|_| crate::fake::exit(1, ""));
+        assert!(!layer_installed(&gone, false, Duration::from_secs(1)).unwrap());
+        assert_eq!(
+            gone.lines(),
+            ["test -f /run/current-system/etc/systemd/system/jacquard-agent.service"]
+        );
+        let there = Fake::new(|_| ok(""));
+        assert!(layer_installed(&there, true, Duration::from_secs(1)).unwrap());
+        assert_eq!(
+            there.lines(),
+            ["test -f /Library/LaunchDaemons/dev.jacquard.agent.plist"]
         );
     }
 

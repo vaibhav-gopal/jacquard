@@ -33,6 +33,9 @@ use crate::{ActivateError, ActivationReport, Activator, Health, StorePath, quote
 /// Timeout for the small guard commands themselves.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// A sensible [`GuardOptions::settle`].
+pub const HEALTH_SETTLE: Duration = Duration::from_secs(5);
+
 /// Where the guard's rollback timer lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardKind {
@@ -226,6 +229,9 @@ pub struct GuardOptions {
     pub window: Duration,
     /// Pause between reconnection attempts.
     pub retry: Duration,
+    /// Wait this long after reconnecting before the health check, so units
+    /// that fail shortly after the switch are caught.
+    pub settle: Duration,
     /// Roll back right away when the activation itself fails.
     pub rollback_on_failure: bool,
 }
@@ -323,6 +329,7 @@ pub fn guarded_activate(
     if current.as_ref() != Some(new) {
         return Ok(Outcome::RolledBackByGuard { previous, current });
     }
+    thread::sleep(opts.settle);
     let health = activator.verify(unit)?;
     let report = match report {
         Some(r) => r,
@@ -360,6 +367,7 @@ mod tests {
             kind: GuardKind::Systemd,
             window: Duration::from_secs(window),
             retry: Duration::from_millis(1),
+            settle: Duration::ZERO,
             rollback_on_failure: true,
         }
     }

@@ -5,6 +5,8 @@ pub(crate) mod check;
 pub(crate) mod controller;
 pub(crate) mod deploy;
 pub(crate) mod dev;
+pub(crate) mod drift;
+pub(crate) mod place;
 pub(crate) mod plan;
 
 /// Errors surface to `main`, which prints them and exits non-zero.
