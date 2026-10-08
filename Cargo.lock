@@ -315,6 +315,7 @@ dependencies = [
 name = "jacquard-git"
 version = "0.0.0"
 dependencies = [
+ "jacquard-nix",
  "thiserror",
 ]
 
