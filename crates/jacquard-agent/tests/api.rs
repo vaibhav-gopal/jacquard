@@ -1,6 +1,9 @@
 //! The agent's client and the dashboard API against a real controller
 //! server on loopback.
 
+// Test helpers.
+#![allow(clippy::unwrap_used)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
