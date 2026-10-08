@@ -152,7 +152,7 @@ pkgs.testers.runNixOSTest {
           print(controller.succeed(status_cmd + " | jq '.machines, .events[:6]'"))
 
       def machine_status():
-          return controller.succeed(status_cmd + " | jq -c '.machines[0] | [.release, .healthy]'").strip()
+          return controller.succeed(status_cmd + " | jq -c '.machines[0] | [(.release | tonumber), .healthy]'").strip()
 
       with subtest("the cache is signed and the signature is checked"):
           agent.fail("nix-store --realise ${pkgs.hello} --option trusted-public-keys 'bogus:8Rgx5Kxv9XmQm8pOmLSyD9PgmSQAFgcj9KLk8tySWJY='")

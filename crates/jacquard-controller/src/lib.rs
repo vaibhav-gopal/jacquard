@@ -3,8 +3,12 @@
 //!
 //! - [`store`]: SQLite state and the append-only audit log.
 //! - [`release`]: polling, drvPath diff, builds, manual releases.
-//! - [`server`]: the HTTP API (long-poll desired state, reports, status).
+//! - [`server`]: the HTTP API (long-poll desired state, reports, status,
+//!   the event stream, the embedded dashboard).
+//! - [`dashboard`]: the dashboard's queries and typed actions, run by
+//!   [`actions`] (locks, timeouts, cancellation).
 //! - [`identity`]: who is calling (Tailscale `WhoIs`, or a static allowlist).
+//! - [`notify`]: ntfy and webhook sinks.
 //!
 //! The binary cache is not Rust: the NixOS module runs harmonia, which
 //! signs the controller's store on the fly (§16).
@@ -12,19 +16,25 @@
 // A daemon: logs go to stderr (the journal).
 #![allow(clippy::print_stderr)]
 
+pub mod actions;
+pub mod dashboard;
 pub mod identity;
+pub mod notify;
 pub mod release;
 pub mod server;
 pub mod store;
+mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use jacquard_nix::{MachineSource, Nix};
 
 pub use identity::{Allowlist, Identify, Tailscale};
+pub use notify::Sink;
 pub use store::Store;
 
 /// Errors cross threads and the CLI boundary as boxed errors.
@@ -58,6 +68,12 @@ pub struct Config {
     pub max_wait: Duration,
     /// Timeout for each `nix` call.
     pub nix_timeout: Duration,
+    /// Tailnet logins allowed to run typed actions.
+    pub admins: Vec<String>,
+    /// Default and longest timeout of a typed action.
+    pub action_timeout: Duration,
+    /// Where failures, pending approvals and rollbacks are announced.
+    pub notify: Vec<Sink>,
 }
 
 impl Config {
@@ -73,6 +89,7 @@ pub fn run(cfg: Config) -> Result<(), Error> {
     std::fs::create_dir_all(&cfg.state_dir)?;
     let db = cfg.db();
     Store::open(&db)?;
+    let mut poll_now = None;
     if let Some(flakeref) = cfg.machines.clone() {
         let lib_flake = cfg
             .lib_flake
@@ -82,23 +99,34 @@ pub fn run(cfg: Config) -> Result<(), Error> {
         let source = MachineSource::new(nix.clone(), lib_flake).layered(true);
         let db = db.clone();
         let interval = cfg.poll_interval;
-        thread::spawn(move || poll_loop(&db, &nix, &source, &flakeref, interval));
+        let (tx, rx) = mpsc::channel();
+        poll_now = Some(tx);
+        thread::spawn(move || poll_loop(&db, &nix, &source, &flakeref, interval, &rx));
+    }
+    if !cfg.notify.is_empty() {
+        let (db, sinks) = (db.clone(), cfg.notify.clone());
+        thread::spawn(move || notify::run(&db, &sinks));
     }
     let ctx = Arc::new(server::Context {
-        db,
-        identity: cfg.identity,
-        max_wait: cfg.max_wait,
+        admins: cfg.admins,
+        action_timeout: cfg.action_timeout,
+        poll_now,
+        ..server::Context::new(db, cfg.identity, cfg.max_wait)
     });
     server::serve(&cfg.listen, ctx)
 }
 
+/// Poll every `every`, or at once when asked through `now` (the release
+/// action), answering everyone who asked.
 fn poll_loop(
     db: &std::path::Path,
     nix: &Nix,
     source: &MachineSource,
     flakeref: &str,
     every: Duration,
+    now: &mpsc::Receiver<mpsc::Sender<Result<Option<i64>, String>>>,
 ) {
+    let mut asked = Vec::new();
     loop {
         let result = Store::open(db).and_then(|mut store| {
             let r = release::poll_once(&mut store, nix, source, flakeref);
@@ -107,11 +135,21 @@ fn poll_loop(
             }
             r
         });
-        match result {
+        match &result {
             Ok(Some(id)) => log(&format!("release {id} from {flakeref}")),
             Ok(None) => {}
             Err(e) => log(&format!("poll failed: {e}")),
         }
-        thread::sleep(every);
+        for reply in asked.drain(..) {
+            let _ = mpsc::Sender::send(
+                &reply,
+                result.as_ref().map(|r| *r).map_err(ToString::to_string),
+            );
+        }
+        match now.recv_timeout(every) {
+            Ok(reply) => asked.push(reply),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(every),
+        }
     }
 }

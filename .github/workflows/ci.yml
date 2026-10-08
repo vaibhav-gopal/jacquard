@@ -35,6 +35,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"  # dist.test.ts compares byte for byte
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+
   nix:
     strategy:
       fail-fast: false

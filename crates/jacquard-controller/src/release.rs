@@ -156,6 +156,39 @@ pub fn manual_release(store: &mut Store, paths: &IndexMap<String, String>) -> Re
     store.create_release("manual", "cli", None, &plan, &machines)
 }
 
+/// Rollback of a release (DESIGN.md §14): a new release in which `machine`
+/// (or every machine of `release`) runs what `release` had; the others
+/// keep their newest desired state. The actor's decision approves it.
+pub fn rollback(
+    store: &mut Store,
+    release: i64,
+    machine: Option<&str>,
+    actor: &str,
+) -> Result<i64, Error> {
+    let old_plan = store
+        .release_plan(release)?
+        .ok_or_else(|| format!("no release {release}"))?;
+    let old = store.release_machines(release)?;
+    let latest = store.latest()?.ok_or("no releases")?;
+    let (mut plan, mut machines) = (latest.plan, latest.machines);
+    let names: Vec<String> = match machine {
+        Some(m) => vec![m.to_owned()],
+        None => old.keys().cloned().collect(),
+    };
+    for name in names {
+        let desired = old
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("release {release} has nothing for {name}"))?;
+        machines.insert(name.clone(), desired);
+        match old_plan.machines.get(&name) {
+            Some(p) => plan.machines.insert(name, p.clone()),
+            None => plan.machines.shift_remove(&name),
+        };
+    }
+    store.create_release("rollback", actor, None, &plan, &machines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +259,15 @@ mod tests {
         let mut bad = IndexMap::new();
         bad.insert("a".to_owned(), "/etc/passwd".to_owned());
         assert!(manual_release(&mut s, &bad).is_err());
+
+        // Rolling `a` back to the first release leaves `b` alone.
+        let r3 = rollback(&mut s, r2 - 1, Some("a"), "alice").unwrap();
+        let latest = s.latest().unwrap().unwrap();
+        assert_eq!(latest.id, r3);
+        assert_eq!(latest.machines["a"].units[0].path, "/nix/store/a1");
+        assert_eq!(latest.machines["b"].units[0].path, "/nix/store/b1");
+        assert_eq!(s.release_info(r3).unwrap().unwrap().trigger, "rollback");
+        assert!(rollback(&mut s, r2, Some("zzz"), "alice").is_err());
+        assert!(rollback(&mut s, 99, None, "alice").is_err());
     }
 }

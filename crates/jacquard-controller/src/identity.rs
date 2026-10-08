@@ -15,6 +15,13 @@ use jacquard_tailscale::LocalApi;
 pub trait Identify: Send + Sync + fmt::Debug {
     /// The machine at `peer`; `Ok(None)` if it isn't one.
     fn machine(&self, peer: SocketAddr) -> Result<Option<String>, String>;
+
+    /// The tailnet login that owns the node at `peer` (people reaching the
+    /// API directly; through `tailscale serve` the login comes in a
+    /// header instead).
+    fn user(&self, _peer: SocketAddr) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 /// A fixed source-IP → machine map.
@@ -58,6 +65,15 @@ impl Identify for Tailscale {
             Ok(p) => Ok(Some(p.machine)),
             // tailscaled doesn't know the address: not a tailnet peer.
             Err(jacquard_tailscale::Error::Status { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn user(&self, peer: SocketAddr) -> Result<Option<String>, String> {
+        match self.0.whois(peer) {
+            // Tagged nodes are servers, not people.
+            Ok(p) if p.tags.is_empty() => Ok(p.user),
+            Ok(_) | Err(jacquard_tailscale::Error::Status { status: 404, .. }) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }

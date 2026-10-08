@@ -1,0 +1,137 @@
+:root {
+  --bg: #fafafa;
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --line: #dcdce0;
+  --card: #ffffff;
+  --ok: #1f7a3a;
+  --bad: #b3261e;
+  --wait: #9a6700;
+  --link: #2457c5;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --fg: #e8e8ea;
+    --muted: #9d9da3;
+    --line: #34343a;
+    --card: #1e1e21;
+    --ok: #4cc472;
+    --bad: #f2786d;
+    --wait: #e0b04a;
+    --link: #8ab4ff;
+  }
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+header {
+  display: flex;
+  gap: 1.5rem;
+  align-items: baseline;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+header h1 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+nav a {
+  margin-right: 1rem;
+}
+nav a.active {
+  font-weight: 600;
+  text-decoration: underline;
+}
+#who {
+  margin-left: auto;
+  color: var(--muted);
+}
+main {
+  padding: 1rem;
+  max-width: 1200px;
+}
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem 1rem 1rem;
+  margin-bottom: 1rem;
+  overflow-x: auto;
+}
+.meta {
+  color: var(--muted);
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.3rem 0.6rem 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+code {
+  font-size: 12px;
+}
+code.differs {
+  color: var(--wait);
+}
+.badge {
+  font-size: 12px;
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+}
+.badge.ok,
+.badge.healthy,
+.badge.activated,
+.badge.unchanged,
+.badge.approved {
+  color: var(--ok);
+}
+.badge.failed,
+.badge.rolled-back,
+.badge.denied,
+.badge.timeout {
+  color: var(--bad);
+}
+.badge.pending,
+.badge.skipped,
+.badge.busy,
+.badge.unreported {
+  color: var(--wait);
+}
+button {
+  margin-right: 0.5rem;
+}
+input[type="number"] {
+  width: 5rem;
+}
+.banner {
+  margin: 0.5rem 1rem;
+  padding: 0.4rem 0.8rem;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+.banner.error {
+  color: var(--bad);
+}
+pre.output {
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 0.5rem;
+  max-height: 24rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
