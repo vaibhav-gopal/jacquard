@@ -6,10 +6,35 @@ let
   machines = import ./machines.nix { inherit lib; };
   manifest = import ./manifest.nix { inherit lib; };
   common = import ../renderers/common.nix { inherit lib manifest; };
+  container = import ../renderers/container.nix { inherit lib common; };
+  compose = import ../renderers/compose.nix {
+    inherit
+      lib
+      manifest
+      common
+      container
+      ;
+  };
   renderers = {
-    systemd = import ../renderers/systemd.nix { inherit lib manifest common; };
+    inherit container compose;
+    systemd = import ../renderers/systemd.nix {
+      inherit
+        lib
+        manifest
+        common
+        container
+        compose
+        ;
+    };
     launchd = import ../renderers/launchd.nix { inherit lib manifest common; };
-    dev = import ../renderers/dev.nix { inherit lib manifest common; };
+    dev = import ../renderers/dev.nix {
+      inherit
+        lib
+        manifest
+        common
+        container
+        ;
+    };
   };
 in
 {

@@ -46,21 +46,40 @@ in
         }
       );
 
+      # launchd has no ordering: a process with `after` (or an app need on
+      # this machine) waits until its dependencies' ports accept connections.
+      waitPorts =
+        pn:
+        lib.concatMap (d: map (e: inst.ctx.port "${d}.${e}") (attrNames (m.processes.${d}.listen or { }))) (
+          m.processes.${pn}.after or [ ]
+        )
+        ++ lib.concatMap (d: d.ports or [ ]) (inst.after.${pn} or [ ]);
+
       plist =
         pn:
         let
           p = procs.${pn};
           scheduled = p.schedule != null;
-          wrap = optional (p.secretEnv != { }) (
-            toString (
-              common.wrapper {
-                inherit pkgs;
-                name = "jacquard-app-${app}-${pn}-env";
-                inherit (p) secretEnv;
-                inherit secretsDir;
-              }
+          wrap =
+            optional (waitPorts pn != [ ]) (
+              toString (
+                common.waitFor {
+                  inherit pkgs;
+                  name = "jacquard-app-${app}-${pn}-after";
+                  ports = waitPorts pn;
+                }
+              )
             )
-          );
+            ++ optional (p.secretEnv != { }) (
+              toString (
+                common.wrapper {
+                  inherit pkgs;
+                  name = "jacquard-app-${app}-${pn}-env";
+                  inherit (p) secretEnv;
+                  inherit secretsDir;
+                }
+              )
+            );
         in
         filterAttrs (_: v: v != null) (
           {
@@ -101,13 +120,61 @@ in
         ) procNames
       );
 
+      # Darwin activation, rendered here and run by the `app` activator
+      # (DESIGN.md §10.2): `setup` creates the service user and its
+      # directories; `activate` installs this generation's plists (from the
+      # app's profile, which the activator has just set) and (re)loads
+      # them; `deactivate` unloads and removes them. Structural only: no
+      # Mac runs it yet.
+      plists = attrNames units;
+      setup = pkgs.writeShellScript "jacquard-app-${app}-setup" ''
+        set -euo pipefail
+        user=${user}
+        if ! /usr/bin/dscl . -read "/Users/$user" >/dev/null 2>&1; then
+          id=420
+          while /usr/bin/dscl . -search /Users UniqueID "$id" | /usr/bin/grep -q . \
+            || /usr/bin/dscl . -search /Groups PrimaryGroupID "$id" | /usr/bin/grep -q .; do
+            id=$((id + 1))
+          done
+          /usr/bin/dscl . -create "/Groups/$user" PrimaryGroupID "$id"
+          /usr/bin/dscl . -create "/Users/$user" UniqueID "$id"
+          /usr/bin/dscl . -create "/Users/$user" PrimaryGroupID "$id"
+          /usr/bin/dscl . -create "/Users/$user" UserShell /usr/bin/false
+          /usr/bin/dscl . -create "/Users/$user" NFSHomeDirectory /var/empty
+          /usr/bin/dscl . -create "/Users/$user" IsHidden 1
+        fi
+        /usr/bin/install -d -o "$user" ${lib.escapeShellArg "/Library/Logs/jacquard/${app}"}
+        ${lib.optionalString hasState ''/usr/bin/install -d -m 0700 -o "$user" ${lib.escapeShellArg stateDir}''}
+      '';
+      activate = pkgs.writeShellScript "jacquard-app-${app}-activate" (
+        concatStrings (
+          map (n: ''
+            /usr/bin/install -m 0644 -o root -g wheel /nix/var/nix/profiles/jacquard/apps/${app}/units/${n} /Library/LaunchDaemons/${n}
+            /bin/launchctl bootout system/${lib.removeSuffix ".plist" n} 2>/dev/null || true
+            /bin/launchctl bootstrap system /Library/LaunchDaemons/${n}
+          '') plists
+        )
+      );
+      deactivate = pkgs.writeShellScript "jacquard-app-${app}-deactivate" (
+        concatStrings (
+          map (n: ''
+            /bin/launchctl bootout system/${lib.removeSuffix ".plist" n} 2>/dev/null || true
+            /bin/rm -f /Library/LaunchDaemons/${n}
+          '') plists
+        )
+      );
+
       meta = {
         schema = 1;
         inherit app;
+        runtime = "native";
         inherit (inst) machine routes ingress;
         init = "launchd";
         inherit user;
-        units = attrNames units;
+        setup = [ "${setup}" ];
+        activate = [ "${activate}" ];
+        deactivate = [ "${deactivate}" ];
+        units = plists;
         start = map label procNames;
         secrets = map (s: {
           inherit (s) name;

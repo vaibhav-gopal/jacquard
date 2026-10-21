@@ -4,8 +4,10 @@
 #   jacquard.lib.mkDeployments { inherit inputs; root = ./.; }
 #
 # reads from `root`:
-#   placement.toml   [tailnet] domain; [apps.<key>] source, app, machine,
-#                    runtime, policy, routes.<r> = { expose, host, via },
+#   placement.toml   [tailnet] domain; [containers] engine (podman | docker);
+#                    [backup] repository, password (secret stem);
+#                    [apps.<key>] source, app, machine, runtime, policy,
+#                    routes.<r> = { expose, host, via },
 #                    needs.<n> = { secret } | { app }
 #   machines.toml    optional: [machines.<m>] system, hostKey, capabilities
 #   apps/<name>.nix  third-party manifests (packages from inputs.nixpkgs)
@@ -15,7 +17,10 @@
 # and returns
 #   errors     every problem found ([] = deployable); `jacquard check`
 #   endpoints  { <machine> = [ "<key>.<proc>.<endpoint>" ]; } needing ports
+#   generate   [ { file; recipients; } ] Postgres passwords to generate
+#              (`jacquard check --fix-lock`)
 #   apps.<key> { machine; package (the rendered store path); meta; units; unit; }
+#   postgres.<machine>  the same, for the machine's built-in Postgres
 #   machines.<m>.units  plan units (`app:<key>`, drvPaths only)
 {
   lib,
@@ -30,7 +35,9 @@
 }:
 let
   inherit (lib)
+    any
     attrNames
+    attrValues
     concatLists
     concatMap
     concatStringsSep
@@ -42,10 +49,12 @@ let
     head
     isAttrs
     isString
+    length
     mapAttrs
     mapAttrsToList
     optional
     optionals
+    replaceStrings
     splitString
     subtractLists
     unique
@@ -73,9 +82,26 @@ let
   appsTable = placement.apps or { };
   keys = attrNames appsTable;
 
+  # The container engine (DESIGN.md §8, open question 3): one option.
+  containersCfg = placement.containers or { };
+  engine = containersCfg.engine or "podman";
+  # Backups (DESIGN.md §9): restic, one repository for the fleet.
+  backupCfg = placement.backup or null;
+  backupSecret = if isAttrs backupCfg then backupCfg.password or "backup-password" else null;
+
   nixpkgs = inputs.nixpkgs or (throw "jacquard: the deployments flake needs a `nixpkgs` input");
   facts = m: (machinesToml.machines or { }).${m} or { };
   systemOf = m: (facts m).system or "x86_64-linux";
+  pkgsOf = m: nixpkgs.legacyPackages.${systemOf m};
+
+  # Needs of one type (tolerates invalid manifests).
+  needsIn =
+    type: m:
+    attrNames (
+      filterAttrs (_: n: isAttrs n && (n.type or null) == type) (
+        if isAttrs m && isAttrs (m.needs or { }) then m.needs or { } else { }
+      )
+    );
 
   instance =
     key:
@@ -87,6 +113,14 @@ let
       flake = if source == null then null else inputs.${source} or null;
       system = systemOf (p.machine or "");
       pkgs = nixpkgs.legacyPackages.${system};
+      m =
+        if source == null then
+          import thirdParty
+        else if flake == null then
+          null
+        else
+          (flake.jacquardApps or { }).${name} or null;
+      valid = isAttrs m && manifest.validate name m == [ ];
     in
     {
       inherit
@@ -97,17 +131,25 @@ let
         flake
         system
         pkgs
+        valid
         ;
+      manifest = m;
       machine = p.machine or null;
       os = if hasSuffix "-darwin" system then "darwin" else "linux";
-      manifest =
-        if source == null then
-          import thirdParty
-        else if flake == null then
-          null
-        else
-          (flake.jacquardApps or { }).${name} or null;
       packages = if source == null then pkgs else (flake.packages or { }).${system} or { };
+      # Where a compose file is resolved from.
+      src = if source == null then root + "/apps" else flake.outPath or flake;
+      # The effective runtime (DESIGN.md §6: image/compose apps are always
+      # containers).
+      runtime =
+        if !valid then
+          p.runtime or "native"
+        else if m ? compose then
+          "compose"
+        else if any (q: q ? image) (attrValues m.processes) then
+          "image"
+        else
+          p.runtime or "native";
       routeCfg =
         r:
         {
@@ -144,9 +186,7 @@ let
       "https://${c.host}.${tailnetDomain}";
   routePrefix = key: r: if viaPath (insts.${key}.routeCfg r) then "/${(insts.${key}.routeCfg r).host}" else "";
 
-  needsOf =
-    type: key:
-    attrNames (filterAttrs (_: n: n.type == type) (insts.${key}.manifest.needs or { }));
+  needsOf = type: key: needsIn type insts.${key}.manifest;
   needTarget =
     key: n:
     let
@@ -156,6 +196,7 @@ let
       key = (insts.${key}.needCfg n).app or need.app;
       route = need.endpoint;
     };
+  sameMachine = key: n: (insts.${(needTarget key n).key} or { }).machine or null == insts.${key}.machine;
   needUrl =
     key: n:
     let
@@ -166,6 +207,31 @@ let
     else
       routeUrl t.key t.route;
   secretName = key: n: (insts.${key}.needCfg n).secret or "${key}-${n}";
+  secretFile = key: n: root + "/secrets/${secretName key n}.age";
+  # Whether the app reaches something on the host's loopback (Postgres, an
+  # app on the same machine): a container then shares the host network.
+  hostLoopback =
+    key: needsOf "postgres" key != [ ] || any (sameMachine key) (needsOf "app" key);
+
+  # The built-in Postgres (DESIGN.md §9): one per machine that has a
+  # postgres need, itself an app unit, with one role and database per app.
+  pgKey = "jacquard-postgres";
+  pgEndpoint = "server.pg";
+  pgName = key: replaceStrings [ "-" ] [ "_" ] key;
+  pgUsers = filter (
+    k: insts.${k}.valid && isString insts.${k}.machine && needsOf "postgres" k != [ ]
+  ) keys;
+  pgMachines = unique (map (k: insts.${k}.machine) pgUsers);
+  pgPort =
+    m:
+    (lockPorts.${m} or { })."${pgKey}.${pgEndpoint}"
+      or (throw "jacquard.lock has no port for `${pgKey}.${pgEndpoint}` on ${m}; run `jacquard check --fix-lock`");
+  pgCtx = key: _: {
+    host = "127.0.0.1";
+    port = pgPort insts.${key}.machine;
+    database = pgName key;
+    user = pgName key;
+  };
 
   # Errors (DESIGN.md §4.2, §6, §9).
   appErrors =
@@ -189,6 +255,7 @@ let
       ++ optional (
         !manifest.validName key || builtins.stringLength key > 22
       ) "${at}: invalid key (expected [a-z][a-z0-9-]*, at most 22 characters)"
+      ++ optional (key == pgKey) "${at}: `${pgKey}` is reserved for the built-in Postgres"
       ++ optional (!isString i.machine) "${at}.machine: expected a machine name"
       ++ (
         if i.source != null && i.flake == null then
@@ -207,14 +274,61 @@ let
             placedErrors key
       );
 
+  runtimeErrors =
+    key:
+    let
+      i = insts.${key};
+      m = i.manifest;
+      at = "placement apps.${key}.runtime";
+      allowed =
+        if m ? compose then
+          [ "compose" ]
+        else if i.runtime == "image" then
+          [
+            "image"
+            "container"
+          ]
+        else
+          [
+            "native"
+            "container"
+          ];
+      envPlaceholders = p: concatMap manifest.placeholdersIn (attrValues (p.env or { }));
+      # {needs.<n>.value} of a secret, {needs.<n>.url} of a Postgres need.
+      secretPlaceholder =
+        ph:
+        let
+          parts = splitString "." ph;
+          type = (m.needs.${lib.elemAt parts 1} or { }).type or null;
+        in
+        length parts == 3
+        && head parts == "needs"
+        && (
+          (type == "secret" && lib.elemAt parts 2 == "value")
+          || (type == "postgres" && lib.elemAt parts 2 == "url")
+        );
+    in
+    if !(elem (i.p.runtime or i.runtime) [ "native" "container" "image" "compose" ]) then
+      [ "${at}: expected native, container, image or compose" ]
+    else if i.p ? runtime && !(elem i.p.runtime allowed) then
+      [ "${at}: ${i.name} can only run as ${showList allowed}" ]
+    else if i.runtime != "native" && i.os == "darwin" then
+      [ "${at}: the ${i.runtime} runtime needs Linux (a container engine); ${i.machine} is darwin" ]
+    else
+      optional (
+        i.runtime == "compose" && hostLoopback key
+      ) "${at}: a compose app can't reach Postgres or same-machine apps on the host's loopback (Jacquard doesn't touch compose networks)"
+      ++ optional (
+        i.runtime == "image" && any secretPlaceholder (concatMap envPlaceholders (attrValues m.processes))
+      ) "${at}: an image can't take secret values in env (no wrapper in a foreign image); use {needs.<n>.path} / .passwordFile";
+
   placedErrors =
     key:
     let
       i = insts.${key};
       m = i.manifest;
       at = "placement apps.${key}";
-      runtime = i.p.runtime or "native";
-      processes = attrNames m.processes;
+      processes = attrNames (m.processes or { });
       cfgRoutes = i.p.routes or { };
       cfgNeeds = i.p.needs or { };
       routeErrors =
@@ -254,8 +368,14 @@ let
         if need.type == "secret" then
           unknownKeys nat [ "secret" ] c
           ++ optional (
-            !builtins.pathExists (root + "/secrets/${secretName key n}.age")
+            !builtins.pathExists (secretFile key n)
           ) "${nat}: secrets/${secretName key n}.age doesn't exist"
+        else if need.type == "postgres" then
+          unknownKeys nat [ "secret" ] c
+          ++ optional (i.os == "darwin") "${nat}: the built-in Postgres runs on Linux only (for now)"
+          ++ optional (
+            !builtins.pathExists (secretFile key n)
+          ) "${nat}: secrets/${secretName key n}.age (its generated password) doesn't exist; run `jacquard check --fix-lock`"
         else if need.type == "app" then
           let
             t = needTarget key n;
@@ -282,14 +402,7 @@ let
         else
           [ ];
     in
-    (
-      if elem runtime [ "container" "image" "compose" ] then
-        [ "${at}.runtime: the ${runtime} runtime arrives in M5" ]
-      else if runtime != "native" then
-        [ "${at}.runtime: expected native, container, image or compose" ]
-      else
-        [ ]
-    )
+    runtimeErrors key
     ++ optional (
       !(elem (i.p.policy or "auto") [ "auto" "approve" "manual" ])
     ) "${at}.policy: expected auto, approve or manual"
@@ -300,7 +413,9 @@ let
         p = m.processes.${pn};
       in
       if p ? image then
-        [ "${at}: process ${pn} is an image, which needs the container runtime (M5)" ]
+        optional (
+          (p.image.hash or "") == ""
+        ) "${at}: process ${pn}: image.hash is needed to fetch the image through Nix (nix-prefetch-docker prints it)"
       else
         optional (
           !(i.packages ? ${p.package})
@@ -314,9 +429,34 @@ let
       subtractLists (attrNames (m.needs or { })) (attrNames cfgNeeds)
     )
     ++ concatMap needErrors (attrNames (m.needs or { }))
+    ++ optional (length (needsOf "postgres" key) > 1) "${at}: one postgres need per app (each app gets one role and database)"
+    ++ optionals ((m.state or { }).backup or false) (
+      if backupCfg == null then
+        [ "${at}: state.backup needs [backup] repository in placement.toml" ]
+      else
+        optional (i.os == "darwin") "${at}: backups run on Linux only (for now)"
+    )
     ++ map (
       pe: "jacquard.lock: no port for `${key}.${pe}` on ${i.machine}; run `jacquard check --fix-lock`"
     ) (filter (pe: !((lockPorts.${i.machine} or { }) ? "${key}.${pe}")) (manifest.endpoints m));
+
+  globalErrors =
+    unknownKeys "placement" [ "tailnet" "containers" "backup" "apps" ] placement
+    ++ unknownKeys "placement.containers" [ "engine" ] containersCfg
+    ++ optional (!(elem engine [ "podman" "docker" ])) "placement.containers.engine: expected podman or docker"
+    ++ optionals (backupCfg != null) (
+      if !(isAttrs backupCfg) then
+        [ "placement.backup: expected a table" ]
+      else
+        unknownKeys "placement.backup" [ "repository" "password" ] backupCfg
+        ++ optional (!isString (backupCfg.repository or null)) "placement.backup.repository: expected a restic repository"
+        ++ optional (
+          !builtins.pathExists (root + "/secrets/${backupSecret}.age")
+        ) "placement.backup.password: secrets/${backupSecret}.age doesn't exist"
+    )
+    ++ map (
+      m: "jacquard.lock: no port for `${pgKey}.${pgEndpoint}` on ${m}; run `jacquard check --fix-lock`"
+    ) (filter (m: !((lockPorts.${m} or { }) ? "${pgKey}.${pgEndpoint}")) pgMachines);
 
   lockErrors = concatLists (
     mapAttrsToList (
@@ -329,10 +469,7 @@ let
     ) lockPorts
   );
 
-  errors =
-    unknownKeys "placement" [ "tailnet" "apps" ] placement
-    ++ concatMap appErrors keys
-    ++ lockErrors;
+  errors = globalErrors ++ concatMap appErrors keys ++ lockErrors;
   checked =
     x: if errors == [ ] then x else throw "jacquard: deployments:\n  ${concatStringsSep "\n  " errors}";
 
@@ -355,42 +492,77 @@ let
     }
     // (if viaPath c then { path = "/${c.host}"; } else { service = "svc:${c.host}"; });
 
+  procPorts =
+    key: proc:
+    map (e: port key "${proc}.${e}") (
+      attrNames ((manifest.procsOf insts.${key}.manifest).${proc}.listen or { })
+    );
+
   render =
     key:
     let
       i = insts.${key};
       m = i.manifest;
-      deps = concatMap (
+      appDeps = concatMap (
         n:
         let
           t = needTarget key n;
+          proc = head (splitString "." (routeEndpoint t.key t.route));
         in
         optional (insts.${t.key}.machine == i.machine) {
           app = t.key;
-          proc = head (splitString "." (routeEndpoint t.key t.route));
+          inherit proc;
+          ports = procPorts t.key proc;
         }
       ) (needsOf "app" key);
+      deps =
+        appDeps
+        ++ optional (needsOf "postgres" key != [ ]) {
+          app = pgKey;
+          proc = "server";
+          ports = [ (pgPort i.machine) ];
+        };
     in
     (if i.os == "darwin" then renderers.launchd else renderers.systemd).render {
       inherit (i) pkgs;
       inst = {
         app = key;
-        inherit (i) machine packages;
+        inherit (i)
+          machine
+          packages
+          runtime
+          src
+          ;
+        inherit engine;
+        network = if hostLoopback key then "host" else "bridge";
         manifest = m;
         ctx = {
           app = key;
           inherit (i) machine;
           port = port key;
           needUrl = needUrl key;
+          postgres = pgCtx key;
           routeUrl = routeUrl key;
           routePrefix = routePrefix key;
         };
         secrets = map (n: {
           name = n;
-          src = root + "/secrets/${secretName key n}.age";
-        }) (needsOf "secret" key);
-        after = genAttrs (attrNames m.processes) (_: deps);
+          src = secretFile key n;
+        }) (needsOf "secret" key ++ needsOf "postgres" key);
+        after = genAttrs (attrNames (manifest.procsOf m)) (_: deps);
         devices = map (n: m.needs.${n}.device) (needsOf "device" key);
+        backup =
+          if (m.state or { }).backup or false then
+            {
+              inherit (backupCfg) repository;
+              secret = {
+                # Not a valid need name, so it can't collide with one.
+                name = "_backup";
+                src = root + "/secrets/${backupSecret}.age";
+              };
+            }
+          else
+            null;
         routes = map (routeFacts key) (exposed key);
         ingress = map (
           r:
@@ -406,6 +578,119 @@ let
       };
     };
 
+  # The built-in Postgres of machine `mach`, rendered like any native app
+  # from a manifest Jacquard owns. initdb runs before the first start;
+  # after every start, each app's role (with its generated password, read
+  # from the app's encrypted secret) and database are created or updated.
+  renderPostgres =
+    mach:
+    let
+      pkgs = pkgsOf mach;
+      pg = pkgs.postgresql_17;
+      pgPortN = pgPort mach;
+      users = filter (k: insts.${k}.machine == mach) pgUsers;
+      socketDir = "/run/${pgKey}";
+      dataDir = "/var/lib/jacquard/${pgKey}/data";
+      secretOf = k: "${k}-${head (needsOf "postgres" k)}";
+      initdb = pkgs.writeShellScript "${pgKey}-init" ''
+        set -euo pipefail
+        if [ ! -e ${dataDir}/PG_VERSION ]; then
+          ${pg}/bin/initdb -D ${dataDir} -U postgres --auth-local=trust \
+            --auth-host=scram-sha-256 --encoding=UTF8 --no-instructions
+        fi
+      '';
+      setup = pkgs.writeShellScript "${pgKey}-setup" ''
+        set -euo pipefail
+        psql=(${pg}/bin/psql -h ${socketDir} -p ${toString pgPortN} -U postgres -d postgres -v ON_ERROR_STOP=1 -q)
+        ${concatMapStrings' (
+          k:
+          let
+            n = pgName k;
+          in
+          ''
+            "''${psql[@]}" <<'SQL'
+            SELECT 'CREATE ROLE "${n}" LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${n}')\gexec
+            \set pw `tr -d '\n' < "$CREDENTIALS_DIRECTORY/${secretOf k}"`
+            ALTER ROLE "${n}" PASSWORD :'pw';
+            SELECT 'CREATE DATABASE "${n}" OWNER "${n}"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${n}')\gexec
+            SQL
+          ''
+        ) users}
+      '';
+    in
+    renderers.systemd.render {
+      inherit pkgs;
+      inst = {
+        app = pgKey;
+        machine = mach;
+        runtime = "native";
+        packages.postgresql = pg;
+        manifest = {
+          schema = 1;
+          processes.server = {
+            package = "postgresql";
+            command = [
+              "postgres"
+              "-D"
+              "{state}/data"
+              "-c"
+              "listen_addresses={listen.pg.host}"
+              "-c"
+              "port={listen.pg.port}"
+              "-c"
+              "unix_socket_directories=${socketDir}"
+            ];
+            listen.pg.protocol = "tcp";
+            health.tcp = "pg";
+          };
+          state = { };
+          platforms = [ "linux" ];
+        };
+        ctx = {
+          app = pgKey;
+          machine = mach;
+          port = pe: if pe == pgEndpoint then pgPortN else throw pe;
+          needUrl = throw "postgres has no needs";
+          postgres = throw "postgres has no needs";
+          routeUrl = throw "postgres has no routes";
+          routePrefix = throw "postgres has no routes";
+        };
+        secrets = map (k: {
+          name = secretOf k;
+          src = secretFile k (head (needsOf "postgres" k));
+        }) users;
+        after = { };
+        extra.server = {
+          type = "notify";
+          pre = [ initdb ];
+          post = [ setup ];
+          lines = [
+            "RuntimeDirectory=${pgKey}"
+            "RuntimeDirectoryMode=0700"
+          ];
+        };
+        routes = [ ];
+        ingress = [ ];
+      };
+    };
+  concatMapStrings' = f: l: lib.concatStrings (map f l);
+
+  unitOf =
+    {
+      key,
+      r,
+      runtime,
+      attr,
+      routes,
+    }:
+    {
+      id = "app:${key}";
+      kind = "app";
+      inherit runtime attr routes;
+      drvPath = r.drv.drvPath;
+      inherit (r.meta) health;
+    };
+
   apps = genAttrs keys (
     key:
     let
@@ -415,14 +700,30 @@ let
       inherit (insts.${key}) machine;
       package = r.drv;
       inherit (r) meta units;
-      unit = {
-        id = "app:${key}";
-        kind = "app";
-        runtime = "native";
+      unit = unitOf {
+        inherit key r;
+        inherit (insts.${key}) runtime;
         attr = "jacquard.apps.${key}.package";
-        drvPath = r.drv.drvPath;
-        inherit (r.meta) health;
         routes = map (routeFacts key) (exposed key);
+      };
+    }
+  );
+
+  postgres = genAttrs pgMachines (
+    mach:
+    let
+      r = renderPostgres mach;
+    in
+    {
+      machine = mach;
+      package = r.drv;
+      inherit (r) meta units;
+      unit = unitOf {
+        key = pgKey;
+        inherit r;
+        runtime = "native";
+        attr = "jacquard.postgres.${mach}.package";
+        routes = [ ];
       };
     }
   );
@@ -431,17 +732,32 @@ in
   inherit placement errors;
 
   endpoints = mapAttrs (
-    _: ks:
-    concatMap (
-      k:
-      if isAttrs insts.${k}.manifest then
-        map (pe: "${k}.${pe}") (manifest.endpoints insts.${k}.manifest)
-      else
-        [ ]
+    mach: ks:
+    optional (elem mach pgMachines) "${pgKey}.${pgEndpoint}"
+    ++ concatMap (
+      k: if insts.${k}.valid then map (pe: "${k}.${pe}") (manifest.endpoints insts.${k}.manifest) else [ ]
     ) ks
   ) byMachine;
 
-  apps = mapAttrs (_: checked) apps;
+  # Postgres passwords `jacquard check --fix-lock` generates: encrypted to
+  # the machine's host key, committed like any secret.
+  generate = map (
+    k:
+    let
+      n = head (needsOf "postgres" k);
+    in
+    {
+      file = "secrets/${secretName k n}.age";
+      recipients = optional ((facts insts.${k}.machine) ? hostKey) (facts insts.${k}.machine).hostKey;
+    }
+  ) (filter (k: !builtins.pathExists (secretFile k (head (needsOf "postgres" k)))) pgUsers);
 
-  machines = checked (mapAttrs (_: ks: { units = map (k: apps.${k}.unit) ks; }) byMachine);
+  apps = mapAttrs (_: checked) apps;
+  postgres = mapAttrs (_: checked) postgres;
+
+  machines = checked (
+    mapAttrs (mach: ks: {
+      units = optional (elem mach pgMachines) postgres.${mach}.unit ++ map (k: apps.${k}.unit) ks;
+    }) byMachine
+  );
 }

@@ -43,6 +43,100 @@ let
   };
   edit = lib.recursiveUpdate base;
   rejects = needle: m: anyInfix needle (errorsOf m);
+  composeApp = c: {
+    inherit (base) schema platforms;
+    compose = {
+      file = "compose.yml";
+    }
+    // c;
+  };
+
+  # Containers, compose, Postgres and backups (fixtures/deployments.nix).
+  fixtures = import ./fixtures/deployments.nix {
+    inherit pkgs jacquardLib;
+    nixpkgs = fakeNixpkgs;
+  };
+  ct = fixtures.containers { };
+  needs = fixtures.needs { };
+  ctErrors = edit: (fixtures.containers { inherit edit; }).errors;
+  onDarwin = {
+    machines.demo = {
+      system = "aarch64-darwin";
+    };
+  };
+  # The line of `text` that starts with `prefix`.
+  lineOf = prefix: text: lib.findFirst (lib.hasPrefix prefix) "" (lib.splitString "\n" text);
+  # The quoted words of a unit's Exec line.
+  words = line: map builtins.head (lib.filter lib.isList (builtins.split ''"([^"]*)"'' line));
+  podman = "${pkgs.podman}/bin/podman";
+  ctHello = ct.apps.hello.units."jacquard-app-hello-web.service";
+  ctLoader = builtins.head (words (lineOf "ExecStartPre=" ctHello));
+  ctRef = lib.last (words (lineOf "ExecStart=" ctHello));
+
+  needsPlacement = builtins.fromTOML (builtins.readFile ./fixtures/needs/placement.toml);
+  notesFlake = import ./fixtures/needs/notes.nix { inherit pkgs; };
+  # The needs fixture with notes' manifest edited.
+  needsWith =
+    edit: overrides:
+    jacquardLib.mkDeployments {
+      inputs = {
+        nixpkgs = fakeNixpkgs;
+        notes = notesFlake // {
+          jacquardApps.notes = lib.recursiveUpdate notesFlake.jacquardApps.notes edit;
+        };
+      };
+      root = ./fixtures/needs;
+      inherit overrides;
+    };
+  notesUnit = needs.apps.notes.units."jacquard-app-notes-web.service";
+  pgUnit = needs.postgres.demo.units."jacquard-app-jacquard-postgres-server.service";
+
+  # A pinned third-party image.
+  grafDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  image =
+    {
+      hash ? lib.fakeHash,
+      env ? { },
+      needs ? { },
+      darwin ? false,
+    }:
+    jacquardLib.mkDeployments {
+      inputs = {
+        nixpkgs = fakeNixpkgs;
+        graf.jacquardApps.graf = {
+          schema = 1;
+          processes.server = {
+            image = {
+              ref = "docker.io/grafana/grafana";
+              digest = "sha256:${grafDigest}";
+              inherit hash;
+            };
+            env = {
+              GF_SERVER_HTTP_PORT = "{listen.http.port}";
+              GF_PATHS_DATA = "{state}";
+            }
+            // env;
+            listen.http.protocol = "http";
+          };
+          inherit needs;
+          state = { };
+          platforms = [
+            "linux"
+            "darwin"
+          ];
+        };
+      };
+      root = ./fixtures/multi;
+      overrides = {
+        placement.apps.graf = {
+          source = "graf";
+          machine = "box";
+        }
+        // lib.optionalAttrs (needs ? token) { needs.token.secret = "api-token"; };
+        lock.ports.box."graf.server.http" = 41000;
+      }
+      // lib.optionalAttrs darwin { machines.machines.box.system = "aarch64-darwin"; };
+    };
 
   # Two apps wired together across two machines (fixtures/multi).
   demo = {
@@ -175,7 +269,23 @@ let
             after = [ "p" ];
           };
         });
-        postgres = rejects "postgres needs arrive in M5" (edit { needs.db.type = "postgres"; });
+        postgresKeys = rejects "needs.db.size: unknown field" (edit {
+          needs.db = {
+            type = "postgres";
+            size = 1;
+          };
+        });
+        postgresUrlInCommand = rejects "{needs.db.url} holds a secret" (edit {
+          needs.db.type = "postgres";
+          processes.p.command = [ "x" "{needs.db.url}" ];
+        });
+        imageHash = rejects "image: expected" (base // {
+          processes.p.image = {
+            ref = "x";
+            digest = "sha256:0";
+            hash = 1;
+          };
+        });
         needType = rejects "needs.x.type: expected" (edit { needs.x.type = "queue"; });
         appNeed = rejects "needs.b.endpoint" (edit {
           needs.b = {
@@ -202,7 +312,20 @@ let
           };
         });
         platforms = rejects "platforms: expected" (base // { platforms = [ "windows" ]; });
-        compose = rejects "compose runtime arrives in M5" (base // { compose = { }; });
+        composeAndProcesses = rejects "a compose app has no processes" (
+          base // { compose.file = "c.yml"; }
+        );
+        composeFile = rejects "compose.file: expected a path relative" (composeApp { file = "../c.yml"; });
+        composePort = rejects "compose.listen.web.port: expected" (composeApp {
+          listen.web = {
+            service = "s";
+            port = "80";
+            protocol = "http";
+          };
+        });
+        composeCommandHealth = rejects "no command probes for compose" (composeApp {
+          health.command = [ "true" ];
+        });
         appName = anyInfix "invalid app name" (jacquardLib.validateManifest "Bad_Name" base);
         longName = anyInfix "longer than 22" (jacquardLib.validateManifest "a-very-long-app-name-xyz" base);
       };
@@ -340,7 +463,10 @@ let
       expr = {
         unknownInput = anyInfix "has no input `nope`" (placementWith (p: lib.recursiveUpdate p { apps.api.source = "nope"; }));
         noManifest = anyInfix "has no jacquardApps.nope" (placementWith (p: lib.recursiveUpdate p { apps.api.app = "nope"; }));
-        container = anyInfix "container runtime arrives in M5" (placementWith (p: lib.recursiveUpdate p { apps.api.runtime = "container"; }));
+        runtime = anyInfix "expected native, container, image or compose" (placementWith (p: lib.recursiveUpdate p { apps.api.runtime = "vm"; }));
+        notCompose = anyInfix "api can only run as native, container" (placementWith (p: lib.recursiveUpdate p { apps.api.runtime = "compose"; }));
+        # remote runs on mac (darwin): containers need Linux.
+        darwinContainer = anyInfix "the container runtime needs Linux" (placementWith (p: lib.recursiveUpdate p { apps.remote.runtime = "container"; }));
         public = anyInfix "public routes (Funnel) arrive in M7" (placementWith (p: lib.recursiveUpdate p { apps.api.routes.http.expose = "public"; }));
         noDomain = anyInfix "need [tailnet] domain" (placementWith (p: removeAttrs p [ "tailnet" ]));
         unknownRoute = anyInfix "routes.nope: api has no such route" (placementWith (p: lib.recursiveUpdate p { apps.api.routes.nope.expose = "local"; }));
@@ -560,6 +686,7 @@ let
       expected = {
         schema = 1;
         app = "hello";
+        runtime = "native";
         machine = "demo";
         init = "systemd";
         units = [ "jacquard-app-hello-web.service" ];
@@ -679,6 +806,406 @@ let
       expected = true;
     };
 
+    launchd_after_and_activation = {
+      expr =
+        let
+          d = multi { machines.machines.box.system = "aarch64-darwin"; };
+          meta = d.apps.api.meta;
+        in
+        {
+          # Within the app (cleanup after server) and across apps (web needs api).
+          cleanupWaits = hasInfix "jacquard-app-api-cleanup-after" d.apps.api.units."org.jacquard.app.api.cleanup.plist";
+          serverDoesnt = !(hasInfix "-after" d.apps.api.units."org.jacquard.app.api.server.plist");
+          webWaits = hasInfix "jacquard-app-web-web-after" d.apps.web.units."org.jacquard.app.web.web.plist";
+          scripts = map (k: hasInfix "jacquard-app-api-${k}" (builtins.head meta.${k})) [
+            "setup"
+            "activate"
+            "deactivate"
+          ];
+        };
+      expected = {
+        cleanupWaits = true;
+        serverDoesnt = true;
+        webWaits = true;
+        scripts = [
+          true
+          true
+          true
+        ];
+      };
+    };
+
+    # --- containers -----------------------------------------------------
+    containers_are_valid = {
+      expr = {
+        inherit (ct) errors;
+        runtimes = map (u: "${u.id} ${u.runtime}") ct.machines.demo.units;
+      };
+      expected = {
+        errors = [ ];
+        runtimes = [
+          "app:hello container"
+          "app:site compose"
+        ];
+      };
+    };
+
+    # Golden: the example app as a container.
+    golden_container_unit = {
+      expr = ctHello;
+      expected = ''
+        [Unit]
+        Description=Jacquard app hello: web
+        After=network.target
+
+        [Service]
+        Type=simple
+        ExecStartPre="${ctLoader}"
+        ExecStart="${podman}" "run" "--rm" "--name=jacquard-app-hello-web" "--pull=never" "--read-only" "--tmpfs=/tmp" "--cap-drop=all" "--security-opt=no-new-privileges" "--network=bridge" "--publish=127.0.0.1:41000:41000" "--volume=/var/lib/jacquard/hello:/var/lib/jacquard/hello" "--volume=/run/credentials/jacquard-app-hello-web.service:/run/secrets:ro" "${ctRef}"
+        ExecStop="${podman}" "stop" "--time=10" "jacquard-app-hello-web"
+        StateDirectory=jacquard/hello
+        StateDirectoryMode=0700
+        LoadCredential=greeting:/run/jacquard/secrets/hello/greeting
+        KillMode=mixed
+        TimeoutStartSec=600
+        Restart=on-failure
+        RestartSec=2
+      '';
+    };
+
+    container_image_is_local_and_probed_from_the_host = {
+      expr = {
+        ref = lib.hasPrefix "localhost/jacquard-hello-web:" ctRef;
+        inherit (ct.apps.hello.meta) health;
+        docker = lib.hasPrefix "jacquard-hello-web:" (
+          lib.last (words (lineOf "ExecStart=" (fixtures.containers { edit.containers.engine = "docker"; }).apps.hello.units."jacquard-app-hello-web.service"))
+        );
+      };
+      expected = {
+        ref = true;
+        health = [ { http = "http://127.0.0.1:41000/healthz"; } ];
+        docker = true;
+      };
+    };
+
+    image_runtime = {
+      expr =
+        let
+          d = image { };
+          start = words (lineOf "ExecStart=" d.apps.graf.units."jacquard-app-graf-server.service");
+        in
+        {
+          inherit (d) errors;
+          inherit (d.apps.graf.unit) runtime;
+          ref = lib.last start;
+          envFile = lib.any (lib.hasPrefix "--env-file=/nix/store/") start;
+          workdir = lib.elem "--workdir=/var/lib/jacquard/graf" start;
+          notReadOnly = !(lib.elem "--read-only" start);
+          noHash = anyInfix "image.hash is needed" (image { hash = ""; }).errors;
+          secretEnv = anyInfix "an image can't take secret values" (
+            image {
+              env.TOKEN = "{needs.token.value}";
+              needs.token.type = "secret";
+            }
+          ).errors;
+          darwin = anyInfix "the image runtime needs Linux" (image { darwin = true; }).errors;
+        };
+      expected = {
+        errors = [ ];
+        runtime = "image";
+        ref = "docker.io/grafana/grafana:jacquard-${lib.substring 0 12 grafDigest}";
+        envFile = true;
+        workdir = true;
+        notReadOnly = true;
+        noHash = true;
+        secretEnv = true;
+        darwin = true;
+      };
+    };
+
+    compose_unit = {
+      expr =
+        let
+          u = ct.apps.site.units."jacquard-app-site-compose.service";
+          start = words (lineOf "ExecStart=" u);
+          stop = words (lineOf "ExecStop=" u);
+        in
+        {
+          head = lib.take 4 start;
+          file = lib.hasSuffix "/compose.yml" (lib.elemAt start 5);
+          overrides = [
+            (lib.elemAt start 7)
+            (lib.hasSuffix "-ports.yml" (lib.elemAt start 9))
+            (lib.elemAt start 11)
+          ];
+          up = lib.last start;
+          down = lib.last stop;
+          lines = lib.filter (l: lib.elem l (lines u)) [
+            "RuntimeDirectory=jacquard-app-site-compose"
+            "StateDirectory=jacquard/site"
+            "LoadCredential=greeting:/run/jacquard/secrets/site/greeting"
+          ];
+          inherit (ct.apps.site.meta) start health;
+        };
+      expected = {
+        head = [
+          podman
+          "compose"
+          "--project-name"
+          "site"
+        ];
+        file = true;
+        overrides = [
+          "/run/jacquard-app-site-compose/reset.yml"
+          true
+          "/run/jacquard-app-site-compose/env"
+        ];
+        up = "up";
+        down = "down";
+        lines = [
+          "RuntimeDirectory=jacquard-app-site-compose"
+          "StateDirectory=jacquard/site"
+          "LoadCredential=greeting:/run/jacquard/secrets/site/greeting"
+        ];
+        start = [ "jacquard-app-site-compose.service" ];
+        health = [ { http = "http://127.0.0.1:41001/greeting.txt"; } ];
+      };
+    };
+
+    containers_rejected_on_darwin = {
+      expr =
+        let
+          errs = (fixtures.containers { machines = onDarwin; }).errors;
+        in
+        {
+          container = anyInfix "apps.hello.runtime: the container runtime needs Linux" errs;
+          compose = anyInfix "apps.site.runtime: the compose runtime needs Linux" errs;
+        };
+      expected = {
+        container = true;
+        compose = true;
+      };
+    };
+
+    compose_cannot_reach_host_loopback = {
+      expr = anyInfix "a compose app can't reach Postgres" (
+        (jacquardLib.mkDeployments {
+          inputs = {
+            nixpkgs = fakeNixpkgs;
+            site = lib.recursiveUpdate (import ./fixtures/site) { jacquardApps.site.needs.db.type = "postgres"; };
+          };
+          root = ./fixtures/needs;
+          overrides.placement.apps.site = {
+            source = "site";
+            machine = "demo";
+            needs.greeting.secret = "backup-password";
+            needs.db.secret = "notes-db";
+          };
+        }).errors
+      );
+      expected = true;
+    };
+
+    # --- Postgres ---------------------------------------------------------
+    postgres_need = {
+      expr = {
+        inherit (needs) errors endpoints generate;
+        units = map (u: u.id) needs.machines.demo.units;
+        env = lib.filter (lib.hasPrefix "Environment=") (lines notesUnit);
+        urlIsWrapped = !(hasInfix "DATABASE_URL" notesUnit) && hasInfix "jacquard-app-notes-web-env" (lineOf "ExecStart=" notesUnit);
+        ordered = lib.elem "After=network.target jacquard-app-jacquard-postgres-server.service" (lines notesUnit);
+        credential = lib.elem "LoadCredential=db:/run/jacquard/secrets/notes/db" (lines notesUnit);
+        pg = lib.filter (l: lib.elem l (lines pgUnit)) [
+          "Type=notify"
+          "LoadCredential=notes-db:/run/jacquard/secrets/jacquard-postgres/notes-db"
+          "RuntimeDirectory=jacquard-postgres"
+          "StateDirectory=jacquard/jacquard-postgres"
+          "SocketBindAllow=tcp:41000"
+        ];
+        pgArgs = lib.drop 1 (words (lineOf "ExecStart=" pgUnit));
+        pgHooks = map (k: lib.hasPrefix "${k}=\"/nix/store/" (lineOf "${k}=" pgUnit)) [
+          "ExecStartPre"
+          "ExecStartPost"
+        ];
+        inherit (needs.postgres.demo.meta) secrets health;
+      };
+      expected = {
+        errors = [ ];
+        endpoints.demo = [ "jacquard-postgres.server.pg" ];
+        generate = [ ];
+        units = [
+          "app:jacquard-postgres"
+          "app:notes"
+        ];
+        env = [
+          ''Environment="NOTES_DB_HOST=127.0.0.1"''
+          ''Environment="NOTES_DB_NAME=notes"''
+          ''Environment="NOTES_DB_PORT=41000"''
+          ''Environment="NOTES_DB_USER=notes"''
+          ''Environment="NOTES_PASSWORD_FILE=/run/credentials/jacquard-app-notes-web.service/db"''
+          ''Environment="NOTES_STATE=/var/lib/jacquard/notes"''
+        ];
+        urlIsWrapped = true;
+        ordered = true;
+        credential = true;
+        pg = [
+          "Type=notify"
+          "LoadCredential=notes-db:/run/jacquard/secrets/jacquard-postgres/notes-db"
+          "RuntimeDirectory=jacquard-postgres"
+          "StateDirectory=jacquard/jacquard-postgres"
+          "SocketBindAllow=tcp:41000"
+        ];
+        pgArgs = [
+          "-D"
+          "/var/lib/jacquard/jacquard-postgres/data"
+          "-c"
+          "listen_addresses=127.0.0.1"
+          "-c"
+          "port=41000"
+          "-c"
+          "unix_socket_directories=/run/jacquard-postgres"
+        ];
+        pgHooks = [
+          true
+          true
+        ];
+        secrets = [
+          {
+            name = "notes-db";
+            file = "secrets/notes-db.age";
+          }
+        ];
+        health = [ { tcp = "127.0.0.1:41000"; } ];
+      };
+    };
+
+    postgres_errors_and_generation = {
+      expr =
+        let
+          other = fixtures.needs { overrides.placement = lib.recursiveUpdate needsPlacement { apps.notes.needs.db.secret = "other-db"; }; };
+        in
+        {
+          missing = anyInfix "secrets/other-db.age (its generated password) doesn't exist" other.errors;
+          inherit (other) generate;
+          noPort = anyInfix "no port for `jacquard-postgres.server.pg` on demo" (fixtures.needs { overrides.lock = { }; }).errors;
+          reserved = anyInfix "`jacquard-postgres` is reserved" (
+            fixtures.needs { overrides.placement = lib.recursiveUpdate needsPlacement { apps.jacquard-postgres = { source = "notes"; app = "notes"; machine = "demo"; }; }; }
+          ).errors;
+          darwin = anyInfix "the built-in Postgres runs on Linux only" (
+            (needsWith { platforms = [ "linux" "darwin" ]; } { machines.machines.demo.system = "aarch64-darwin"; }).errors
+          );
+          # A container with a Postgres need shares the host network.
+          hostNetwork =
+            let
+              start = words (lineOf "ExecStart=" (needsWith { } { placement = lib.recursiveUpdate needsPlacement { apps.notes.runtime = "container"; }; }).apps.notes.units."jacquard-app-notes-web.service");
+            in
+            lib.elem "--network=host" start && !(lib.any (lib.hasPrefix "--publish") start);
+        };
+      expected = {
+        missing = true;
+        generate = [
+          {
+            file = "secrets/other-db.age";
+            recipients = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDPQXmEVMVLmeFRyafKMVWgPDkv8/uRBTwmcEDatZzMD snakeoil" ];
+          }
+        ];
+        noPort = true;
+        reserved = true;
+        darwin = true;
+        hostNetwork = true;
+      };
+    };
+
+    # --- devices ----------------------------------------------------------
+    devices = {
+      expr =
+        let
+          kvm = {
+            needs.vm = {
+              type = "device";
+              device = "kvm";
+            };
+          };
+          native = (needsWith kvm { }).apps.notes.units."jacquard-app-notes-web.service";
+          inContainer = (needsWith kvm { placement = lib.recursiveUpdate needsPlacement { apps.notes.runtime = "container"; }; }).apps.notes.units."jacquard-app-notes-web.service";
+        in
+        {
+          native = lib.filter (l: lib.hasPrefix "Device" l || l == "PrivateDevices=yes") (lines native);
+          container = lib.elem "--device=/dev/kvm" (words (lineOf "ExecStart=" inContainer));
+          missing = anyInfix "demo doesn't report device `gpu`" (
+            needsWith {
+              needs.vm = {
+                type = "device";
+                device = "gpu";
+              };
+            } { }
+          ).errors;
+        };
+      expected = {
+        native = [
+          "DevicePolicy=closed"
+          "DeviceAllow=/dev/kvm rw"
+        ];
+        container = true;
+        missing = true;
+      };
+    };
+
+    # --- backups ----------------------------------------------------------
+    backup_job = {
+      expr =
+        let
+          b = needs.apps.notes.units."jacquard-app-notes-backup.service";
+        in
+        {
+          inherit (needs.apps.notes.meta) start secrets;
+          lines = lib.filter (l: lib.elem l (lines b)) [
+            "Type=oneshot"
+            ''Environment="RESTIC_REPOSITORY=/var/backup/restic"''
+            "LoadCredential=_backup:/run/jacquard/secrets/notes/_backup"
+            "CacheDirectory=jacquard-backup/notes"
+          ];
+          timer = needs.apps.notes.units."jacquard-app-notes-backup.timer";
+          # The app itself never sees the backup password.
+          appBlind = !(hasInfix "_backup" notesUnit);
+          noRepo = anyInfix "state.backup needs [backup] repository" (
+            fixtures.needs { overrides.placement = removeAttrs needsPlacement [ "backup" ]; }
+          ).errors;
+        };
+      expected = {
+        start = [
+          "jacquard-app-notes-web.service"
+          "jacquard-app-notes-backup.timer"
+        ];
+        secrets = [
+          {
+            name = "db";
+            file = "secrets/db.age";
+          }
+          {
+            name = "_backup";
+            file = "secrets/_backup.age";
+          }
+        ];
+        lines = [
+          "Type=oneshot"
+          ''Environment="RESTIC_REPOSITORY=/var/backup/restic"''
+          "LoadCredential=_backup:/run/jacquard/secrets/notes/_backup"
+          "CacheDirectory=jacquard-backup/notes"
+        ];
+        timer = ''
+          [Unit]
+          Description=Jacquard app notes: backup (daily)
+
+          [Timer]
+          OnCalendar=daily
+          Persistent=true
+        '';
+        appBlind = true;
+        noRepo = true;
+      };
+    };
+
     # --- dev renderer ---------------------------------------------------
     dev_render = {
       expr =
@@ -732,6 +1259,57 @@ let
           apps = [ ];
         };
         missingWith = true;
+      };
+    };
+
+    dev_container = {
+      expr =
+        let
+          d = jacquardLib.renderDev {
+            inherit pkgs;
+            app = "hello";
+            appManifest = helloManifest;
+            packages = helloFlake.packages.x86_64-linux;
+            ports."web.http" = 5555;
+            stateDir = "/w/.jacquard/state/hello";
+            secretsDir = "/w/.jacquard/secrets";
+            container = true;
+          };
+          p = builtins.head d.processes;
+        in
+        {
+          head = lib.take 5 p.argv;
+          mounts = lib.filter (a: lib.hasPrefix "--publish" a || lib.hasPrefix "--volume" a) p.argv;
+          defaultNetwork = !(lib.any (lib.hasPrefix "--network") p.argv);
+          ref = lib.hasPrefix "localhost/jacquard-hello-web:" (lib.last p.argv);
+          load = lib.hasSuffix "-load" (builtins.head p.load);
+          inherit (p) cleanup env;
+          builds = builtins.length p.build;
+        };
+      expected = {
+        head = [
+          "podman"
+          "run"
+          "--rm"
+          "--name=jacquard-dev-hello-web"
+          "--pull=never"
+        ];
+        mounts = [
+          "--publish=127.0.0.1:5555:5555"
+          "--volume=/w/.jacquard/state/hello:/w/.jacquard/state/hello"
+          "--volume=/w/.jacquard/secrets:/run/secrets:ro"
+        ];
+        defaultNetwork = true;
+        ref = true;
+        load = true;
+        cleanup = [
+          "podman"
+          "rm"
+          "--force"
+          "jacquard-dev-hello-web"
+        ];
+        env = { };
+        builds = 2;
       };
     };
   };
