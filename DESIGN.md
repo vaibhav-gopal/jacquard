@@ -487,13 +487,18 @@ start.
   launchd,dev}.nix`. `jacquard check` evaluates `checkApps` and
   `mkDeployments.errors`; `jacquard dev` evaluates `renderDev`.
 - **`jacquard.lock`** is JSON: `{ version, range, ports.<machine>."<app>.<proc>.<endpoint>" }`,
-  range 41000–41999. `jacquard check --fix-lock` writes it (`jacquard place`
-  is not built); Nix only reads it.
+  range 41000–41999. `jacquard check --fix-lock` writes it; Nix only reads
+  it. `jacquard place <app> <machine>` edits `placement.toml` with
+  `toml_edit` (comments and layout kept; an existing `machine` value is
+  replaced in place, a new `[apps.<app>]` table is appended).
 - **Placement**: `[tailnet] domain` (needed by tailnet routes); routes take
   `via = "service" | "path"`; needs bind `secret = "<stem>"` (default
   `<app>-<need>`) or `app = "<placement key>"` (default the need's `app`).
   `machines.toml`: `system` (default `x86_64-linux`), `hostKey`,
-  `capabilities`. `jacquard.toml` stays a `plan --overrides` input.
+  `capabilities`, and an optional `[builders]` table (`"<system>" =
+  "<builder>"`): when present, `jacquard check` requires a builder for every
+  placed app's machine system (§4.2). `jacquard.toml` stays a
+  `plan --overrides` input.
 - **One store path per (machine, app)**: `units/`, `secrets/*.age` (still
   encrypted), `meta.json` (units to start, secrets, the `age` binary,
   health, probe argv, routes, ingress). Probes are rendered in Nix (curl,
@@ -509,9 +514,9 @@ start.
   previous generation served. Not yet run against a real tailscaled.
 - **Push**: `deploy --unit app:<n> --store-path …`, `--deployments`, and
   `--unit app:<n> --rollback` (`nix-env --rollback`); an unhealthy app
-  rolls back to the previous generation. The controller doesn't poll the
-  deployments source yet. launchd output is pure-eval tested only (no
-  `after` ordering, no darwin app activation).
+  rolls back to the previous generation. The controller polls the
+  deployments source too (§13.7). launchd output is pure-eval tested only
+  (no `after` ordering, no darwin app activation).
 
 ## 11. The plan (deploy IR)
 
@@ -592,6 +597,14 @@ trait Activator {
 
 Every unit is a Nix profile, so the machine's own generation history is the
 rollback mechanism.
+
+As built: plans carry an `agent` unit (Jacquard's package for the
+machine's system) only on darwin and standalone machines, and only when
+layered; on NixOS the agent ships in the layered `system` unit. The service
+that runs it points at the profile, so pushing restarts it
+(`systemctl restart --no-block`, `launchctl kickstart -k`). An agent
+applying its own unit only sets the profile, then reports and exits, and
+its supervisor restarts the new generation (as after a `system` switch).
 
 ## 12. Architecture
 
@@ -724,8 +737,31 @@ As built (M2):
   is never retried until a release changes it. The agent unit has
   `restartIfChanged = false`, and after a successful switch it exits so
   systemd restarts it from the new generation.
-- Not yet: approvals, waves and `manual` policy (M4), the `agent` unit kind,
-  tag checks on `WhoIs`, and the deployments source.
+- **Deployments source**: with `--deployments` the poller also pins the
+  deployments repo and merges its `app:<name>` units into the plan; a
+  release's source key is both locked refs. Agents activate units in order
+  agent, system, home, apps.
+- **Builders** (§13.4): `--builder <system>=<store-uri>` (module option
+  `builders`); a machine's derivations build with
+  `nix build --builders "<uri> <system>"`, others on the controller. Before
+  building, each builder is checked with `nix store info --store <uri>`.
+  If it is down, its machines keep their previous desired state and plan
+  entry and are recorded as *waiting* (the release is partial); a later
+  poll retries them as soon as the builder answers, even with no new
+  revision.
+- **Tags**: a `WhoIs` peer counts as a fleet machine only if it carries one
+  of the agent tags (`--agent-tag`, module option `agentTags`, default
+  `tag:jacquard`); others are denied and audited.
+  `jacquard_tailscale::LocalApi::status` reads `/localapi/v0/status`.
+- **Health** is checked 5 s after reconnecting (`HEALTH_SETTLE`), so units
+  that fail just after a switch are caught.
+- **Drift**: `jacquard drift [machines] --controller URL [--local]`
+  compares the newest release (`status.latest`) with what each unit's
+  activator reports active (over SSH, or locally), and checks that a
+  layered machine's *active* generation still contains the layer's agent
+  unit (a regular file, so a masked unit counts as missing). Exit 2 on any
+  drift.
+- Not yet: approvals, waves and `manual` policy (M4).
 
 ### 13.8 Push mode
 `jacquard deploy <machine> [--unit U] --push` builds locally or on the
@@ -746,9 +782,18 @@ As built (M1):
   so it must cover it (a slow switch fails safe: rolled back, reported).
 - The switch runs in a transient unit (like `nixos-rebuild`), so it
   survives a dropped SSH session.
-- The guard covers `nixos` units only; `darwin` (untested) and
-  `home-manager` units activate without one. Push mode reports health
-  (`systemctl is-system-running`) but doesn't roll back on it.
+- The guard has three timer backends behind one `Guard`: `systemd-run`
+  (nixos), `systemd-run --user` (standalone home-manager on Linux, running
+  the previous generation's `activate`) and a self-removing
+  `launchctl submit` job (darwin, and home-manager on macOS), whose
+  `/bin/sh -c` script is built only from validated store paths through
+  `quote`. The launchd backend is unit-tested only. A first home-manager
+  generation (nothing to roll back to) and `agent` units activate
+  unguarded. Agents guard `system` units only (home-manager runs as its
+  user).
+- Push mode verifies health (`systemctl is-system-running`) and rolls an
+  unhealthy unit back to its previous generation (policy
+  `rollback = on-failure`), as the agent does.
 - `--store-path` deploys a prebuilt system closure instead of evaluating.
 - The closure is copied with `nix copy --no-check-sigs` (as deploy-rs
   does): the operator built it and connects as root, whom the target's
@@ -905,6 +950,12 @@ jacquard/
   - end-to-end: a controller plus agents on a headscale test tailnet
   - a fixture that mirrors the dotfiles layout (root flake composing
     per-platform `path:` subflakes), proving it deploys without any changes
+    (as built: `nix/tests/fixtures/dotfiles`, read by `jacquard plan` in
+    the `dotfiles-plan` VM test, offline through the registry)
+- **`jacquard-git`** (as built): `Repo::worktree_add` (clean, detached),
+  `Worktree::commit` (only allowed paths, else refused),
+  `rebase_or_abort`, `push`, `reset_hard`, over the `git` CLI with argv
+  only; tested against temporary repos.
 
 ## 20. What carries over
 

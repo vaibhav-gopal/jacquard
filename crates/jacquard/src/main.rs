@@ -215,6 +215,36 @@ mod tests {
         };
         assert!(args.action.is_some());
         assert!(Cli::try_parse_from(["jacquard", "controller", "release"]).is_err());
+        // The deployments source needs the machine source; tags default.
+        assert!(Cli::try_parse_from(["jacquard", "controller", "--deployments", "d"]).is_err());
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "controller",
+            "--machines",
+            "m",
+            "--deployments",
+            "d",
+            "--builder",
+            "aarch64-linux=ssh-ng://kraken",
+        ])
+        .unwrap();
+        let Command::Controller(args) = cli.command else {
+            panic!("expected controller");
+        };
+        assert_eq!(args.serve.builders, ["aarch64-linux=ssh-ng://kraken"]);
+        assert_eq!(args.serve.agent_tags, ["tag:jacquard"]);
+        assert!(Cli::try_parse_from(["jacquard", "place", "hello", "vgnixmini"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "jacquard",
+                "drift",
+                "--controller",
+                "http://c:7840",
+                "--local"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["jacquard", "drift"]).is_err());
         let cli = Cli::try_parse_from([
             "jacquard",
             "agent",
