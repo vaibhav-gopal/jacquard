@@ -1,4 +1,5 @@
-//! `jacquard controller`: the controller daemon (DESIGN.md §12, §13), and
+//! `jacquard controller`: the controller daemon (DESIGN.md §12, §13): source
+//! polling, input bumps in the deployments repo, gated releases; and
 //! `jacquard controller release` to record a manual release.
 
 use std::path::PathBuf;
@@ -6,7 +7,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use jacquard_controller::{
-    Allowlist, Builders, Config, DB_FILE, DEFAULT_AGENT_TAG, Identify, Store, Tailscale, release,
+    Allowlist, Builders, Config, DB_FILE, DEFAULT_AGENT_TAG, DeploymentsConfig, Gate, Identify,
+    Schedule, Store, Tailscale, Watch, release,
 };
 use jacquard_tailscale::LocalApi;
 
@@ -39,20 +41,45 @@ pub(crate) struct ServeArgs {
     #[arg(long, value_name = "FLAKEREF")]
     pub(crate) machines: Option<String>,
 
-    /// Deployments repo flake to poll too: its `app:<name>` units join
-    /// each release. Needs `--machines`.
-    #[arg(long, value_name = "FLAKEREF", requires = "machines")]
-    pub(crate) deployments: Option<String>,
-
     /// Remote builder for a system, `system=store-uri` (e.g.
     /// `aarch64-linux=ssh-ng://vgkraken`), repeatable. Machines whose
     /// builder is unreachable wait; the rest of the release proceeds.
     #[arg(long = "builder", value_name = "SYSTEM=URI")]
     pub(crate) builders: Vec<String>,
 
-    /// Seconds between polls of the sources.
+    /// Seconds between polls (sources, watched inputs, schedules).
     #[arg(long, default_value_t = 60, value_name = "SECS")]
     pub(crate) poll_interval: u64,
+
+    /// The deployments repo to poll and bump inputs in (a git URL). It is
+    /// cloned into the state directory; only its lock is ever committed.
+    #[arg(long, value_name = "GIT_URL")]
+    pub(crate) deployments: Option<String>,
+
+    /// The deployments repo's branch.
+    #[arg(long, default_value = "main", value_name = "BRANCH")]
+    pub(crate) deployments_branch: String,
+
+    /// SSH deploy key with write access to the deployments repo only.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) deploy_key: Option<PathBuf>,
+
+    /// Bump a deployments-repo input when its upstream moves (polled with
+    /// `git ls-remote`); `INPUT:checks` waits for GitHub checks to pass.
+    /// Repeatable.
+    #[arg(long, value_name = "INPUT[:checks]")]
+    pub(crate) watch: Vec<String>,
+
+    /// Bump an input on a timer, e.g. `nixpkgs=1w`; releases wait for
+    /// approval unless `:auto` is appended. Units: s, m, h, d, w.
+    /// Repeatable.
+    #[arg(long, value_name = "INPUT=EVERY[:auto|approve]")]
+    pub(crate) schedule: Vec<String>,
+
+    /// Extra request headers for the GitHub checks gate (e.g. a file
+    /// holding `Authorization: Bearer <read-only token>`).
+    #[arg(long, value_name = "PATH")]
+    pub(crate) github_headers: Option<PathBuf>,
 
     /// Where the controller keeps its database.
     #[arg(long, default_value = "/var/lib/jacquard", value_name = "DIR")]
@@ -131,10 +158,37 @@ fn serve(args: &ServeArgs) -> Result<ExitCode> {
     } else {
         Box::new(Allowlist::parse(&args.allow)?)
     };
+    let watches = args
+        .watch
+        .iter()
+        .map(|w| match w.split_once(':') {
+            None => Ok(Watch {
+                input: w.clone(),
+                checks: false,
+            }),
+            Some((input, "checks")) => Ok(Watch {
+                input: input.to_owned(),
+                checks: true,
+            }),
+            Some(_) => Err(format!("--watch {w}: expected INPUT or INPUT:checks")),
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let schedules = args
+        .schedule
+        .iter()
+        .map(|s| parse_schedule(s))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let cfg = Config {
         machines: args.machines.clone(),
-        deployments: args.deployments.clone(),
+        deployments: args.deployments.as_ref().map(|url| DeploymentsConfig {
+            url: url.clone(),
+            branch: args.deployments_branch.clone(),
+            ssh_key: args.deploy_key.clone(),
+        }),
         builders: Builders::parse(&args.builders)?,
+        watches,
+        schedules,
+        github_headers: args.github_headers.clone(),
         lib_flake: args
             .jacquard_flake
             .clone()
@@ -148,4 +202,53 @@ fn serve(args: &ServeArgs) -> Result<ExitCode> {
     };
     jacquard_controller::run(cfg).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// `INPUT=EVERY[:auto|approve]`, EVERY like `90s`, `6h`, `1w`.
+fn parse_schedule(s: &str) -> std::result::Result<Schedule, String> {
+    let bad = || format!("--schedule {s}: expected INPUT=EVERY[:auto|approve], e.g. nixpkgs=1w");
+    let (input, rest) = s.split_once('=').ok_or_else(bad)?;
+    let (every, gate) = match rest.split_once(':') {
+        None => (rest, Gate::Approve),
+        Some((e, "approve")) => (e, Gate::Approve),
+        Some((e, "auto")) => (e, Gate::Policy),
+        Some(_) => return Err(bad()),
+    };
+    let digits = every.trim_end_matches(char::is_alphabetic);
+    let n: u64 = digits.parse().map_err(|_| bad())?;
+    let unit = match &every[digits.len()..] {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 604_800,
+        _ => return Err(bad()),
+    };
+    if input.is_empty() || n == 0 {
+        return Err(bad());
+    }
+    Ok(Schedule {
+        input: input.to_owned(),
+        every: Duration::from_secs(n.saturating_mul(unit)),
+        gate,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedules() {
+        let s = parse_schedule("nixpkgs=1w").unwrap();
+        assert_eq!(
+            (s.input.as_str(), s.every.as_secs(), s.gate),
+            ("nixpkgs", 604_800, Gate::Approve)
+        );
+        let s = parse_schedule("hello=90:auto").unwrap();
+        assert_eq!((s.every.as_secs(), s.gate), (90, Gate::Policy));
+        for bad in ["nixpkgs", "=1w", "x=0h", "x=1y", "x=1w:sometimes", "x=w"] {
+            assert!(parse_schedule(bad).is_err(), "{bad}");
+        }
+    }
 }

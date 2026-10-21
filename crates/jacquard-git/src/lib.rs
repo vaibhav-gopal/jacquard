@@ -1,470 +1,537 @@
 //! Git operations: clean worktrees per source, commits, rebase-or-abort.
 //! Writes only to the deployments repo; the machine source is read-only
-//! (DESIGN.md §13.1, §13.2, §13.5, §16).
+//! (DESIGN.md §13.1, §16).
 //!
-//! Generic primitives over the `git` CLI (argv only, through
-//! `jacquard_nix::process`), for the bump pipeline (M4):
-//!
-//! - [`Repo::worktree_add`]: a clean, detached worktree at a revision, so a
-//!   bump never touches the main checkout.
-//! - [`Worktree::changed_files`] + [`Worktree::commit`]: commit exactly the
-//!   allowed paths; anything else changed is refused (the stage guard's
-//!   file-level half; the lock-node half lives in `jacquard-nix`).
-//! - [`Worktree::rebase_or_abort`]: replay local commits onto a moved
-//!   upstream, or abort and leave the worktree as it was on conflict.
-//! - [`Worktree::push`]: push `HEAD` to a ref; the caller resets on failure.
+//! Every call is `git` with an argv array through `jacquard_nix::process`
+//! (timeout, captured output). Pushes and fetches authenticate with the
+//! deployments repo's deploy key ([`Repo::with_ssh_key`]) and never prompt.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jacquard_nix::process::{Command, RunError};
+use jacquard_nix::process::{Command, Output, RunError};
 
-/// Default timeout for one git call (fetches can be slow).
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Default timeout per git call (fetches and pushes go over the network).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Git errors.
+/// The identity Jacquard commits as.
+const AUTHOR: (&str, &str) = ("Jacquard", "jacquard@localhost");
+
+/// Errors from a git call.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
-    /// git failed or couldn't run.
+    /// The call didn't run or exited non-zero.
     #[error(transparent)]
     Run(#[from] RunError),
-    /// A commit would include files outside the allowed set.
-    #[error("refusing to commit: unexpected changes in {0:?}")]
-    Unexpected(Vec<String>),
-    /// Nothing to commit.
-    #[error("nothing to commit")]
-    NothingToCommit,
-    /// An argument git would misparse (leading `-`, NUL, empty).
-    #[error("invalid git argument {0:?}")]
-    InvalidArg(String),
+    /// A deploy-key path `GIT_SSH_COMMAND` can't carry safely.
+    #[error("deploy key path {0:?} must not contain a single quote or newline")]
+    BadKeyPath(PathBuf),
+    /// Anything else (e.g. writing a fixture file).
+    #[error("{0}")]
+    Other(String),
 }
 
-/// Who commits (applied with `-c user.name/-c user.email`, so no global git
-/// config is needed).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Author {
-    /// `user.name`.
-    pub name: String,
-    /// `user.email`.
-    pub email: String,
-}
-
-impl Default for Author {
-    fn default() -> Self {
-        Self {
-            name: "Jacquard".into(),
-            email: "jacquard@localhost".into(),
+impl GitError {
+    /// git's own message (stderr) when the call failed, else the error.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Run(RunError::Failed { stderr, .. }) => stderr.trim().to_owned(),
+            other => other.to_string(),
         }
     }
 }
 
-impl Author {
-    fn config(&self) -> [String; 4] {
-        [
-            "-c".into(),
-            format!("user.name={}", self.name),
-            "-c".into(),
-            format!("user.email={}", self.email),
-        ]
-    }
-}
-
-/// How [`Worktree::rebase_or_abort`] ended.
+/// How [`Repo::push_or_rebase`] ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Rebase {
-    /// Local commits now sit on top of the upstream; the new `HEAD`.
-    Rebased(String),
-    /// Conflict: the rebase was aborted and `HEAD` is unchanged. The
-    /// conflicting paths.
-    Aborted(Vec<String>),
+pub enum Push {
+    /// Pushed; `rebased` if the branch had moved and the commits were
+    /// replayed onto it first.
+    Pushed {
+        /// Whether a rebase happened.
+        rebased: bool,
+    },
+    /// The branch moved and the rebase conflicted; it was aborted, so the
+    /// local commits are as they were (not pushed).
+    Conflict(String),
+    /// The push failed for another reason (auth, network, a race after
+    /// rebasing).
+    Rejected(String),
 }
 
-fn check_arg(s: &str) -> Result<&str, GitError> {
-    if s.is_empty() || s.starts_with('-') || s.contains('\0') {
-        Err(GitError::InvalidArg(s.to_owned()))
-    } else {
-        Ok(s)
-    }
-}
-
-/// A git command runner bound to a directory.
+/// A local clone.
 #[derive(Debug, Clone)]
-struct Git {
-    program: String,
+pub struct Repo {
     dir: PathBuf,
+    ssh_key: Option<PathBuf>,
     timeout: Duration,
 }
 
-impl Git {
-    fn command<S: AsRef<str>>(&self, args: &[S]) -> Command {
-        Command::new(&self.program)
-            .arg("-C")
-            .arg(&self.dir)
-            // Never prompt, never page, never sign with the user's setup.
-            .args(["-c", "core.pager=cat", "-c", "commit.gpgsign=false"])
-            .args(args.iter().map(AsRef::as_ref))
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .timeout(self.timeout)
-    }
-
-    fn run<S: AsRef<str>>(&self, args: &[S]) -> Result<String, GitError> {
-        let out = self.command(args).run_checked()?;
-        Ok(out.stdout_lossy().trim_end().to_owned())
-    }
-
-    fn ok<S: AsRef<str>>(&self, args: &[S]) -> Result<bool, GitError> {
-        Ok(self.command(args).run()?.status.success())
-    }
-}
-
-/// A repository (the deployments repo's main checkout or a bare clone).
-#[derive(Debug, Clone)]
-pub struct Repo {
-    git: Git,
-}
-
 impl Repo {
-    /// The repository at `dir`.
+    /// The repository at `dir` (not checked).
     pub fn open(dir: impl Into<PathBuf>) -> Self {
         Self {
-            git: Git {
-                program: "git".into(),
-                dir: dir.into(),
-                timeout: DEFAULT_TIMEOUT,
-            },
+            dir: dir.into(),
+            ssh_key: None,
+            timeout: DEFAULT_TIMEOUT,
         }
     }
 
-    /// Use this `git` executable.
-    pub fn with_program(mut self, program: impl Into<String>) -> Self {
-        self.git.program = program.into();
-        self
+    /// Authenticate network operations with this SSH key only (the
+    /// deployments repo's deploy key).
+    pub fn with_ssh_key(mut self, key: impl Into<PathBuf>) -> Result<Self, GitError> {
+        let key = key.into();
+        if key.to_string_lossy().contains(['\'', '\n']) {
+            return Err(GitError::BadKeyPath(key));
+        }
+        self.ssh_key = Some(key);
+        Ok(self)
     }
 
     /// Per-call timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.git.timeout = timeout;
+        self.timeout = timeout;
         self
     }
 
-    /// The repository directory.
+    /// The working tree.
     pub fn dir(&self) -> &Path {
-        &self.git.dir
+        &self.dir
     }
 
-    /// `git fetch <remote> <branch>`; it also updates `<remote>/<branch>`,
-    /// which worktrees see (`FETCH_HEAD` is per worktree).
-    pub fn fetch(&self, remote: &str, refspec: &str) -> Result<(), GitError> {
-        self.git
-            .run(&["fetch", "--quiet", check_arg(remote)?, check_arg(refspec)?])?;
-        Ok(())
-    }
-
-    /// The commit `rev` names.
-    pub fn rev_parse(&self, rev: &str) -> Result<String, GitError> {
-        let spec = format!("{}^{{commit}}", check_arg(rev)?);
-        self.git.run(&["rev-parse", "--verify", "--quiet", &spec])
-    }
-
-    /// A clean worktree at `path`, detached at `rev`. An existing worktree
-    /// at `path` is removed first (it is Jacquard's scratch space).
-    pub fn worktree_add(&self, path: &Path, rev: &str) -> Result<Worktree, GitError> {
-        let rev = check_arg(rev)?;
-        if path.exists() {
-            self.worktree_remove(path)?;
+    /// Clone `url` into `dir` on `branch`, or open it if it's already a
+    /// clone.
+    pub fn clone_or_open(
+        url: &str,
+        dir: impl Into<PathBuf>,
+        branch: &str,
+        ssh_key: Option<&Path>,
+    ) -> Result<Self, GitError> {
+        let mut repo = Self::open(dir);
+        if let Some(k) = ssh_key {
+            repo = repo.with_ssh_key(k)?;
         }
-        let p = path.to_string_lossy();
-        self.git
-            .run(&["worktree", "add", "--quiet", "--detach", "--", &p, rev])?;
-        Ok(Worktree {
-            git: Git {
-                dir: path.to_owned(),
-                ..self.git.clone()
-            },
+        if !repo.dir.join(".git").exists() {
+            let parent = repo.dir.parent().unwrap_or(Path::new(".")).to_owned();
+            repo.base_command(&parent)
+                .args(["clone", "--quiet", "--branch", branch, "--", url])
+                .arg(repo.dir.as_os_str())
+                .run_checked()?;
+        }
+        Ok(repo)
+    }
+
+    /// The SSH command for the deploy key. git runs `GIT_SSH_COMMAND`
+    /// through a shell, so the path is single-quoted, and paths that could
+    /// break out are refused by [`Repo::with_ssh_key`].
+    pub fn ssh_command(&self) -> Option<String> {
+        self.ssh_key.as_ref().map(|k| {
+            format!(
+                "ssh -i '{}' -o IdentitiesOnly=yes -o BatchMode=yes",
+                k.display()
+            )
         })
     }
 
-    /// Remove the worktree at `path` (discarding its changes) and prune.
-    pub fn worktree_remove(&self, path: &Path) -> Result<(), GitError> {
-        let p = path.to_string_lossy();
-        // Not registered (e.g. a leftover directory): remove it ourselves.
-        if !self.git.ok(&["worktree", "remove", "--force", "--", &p])? && path.exists() {
-            std::fs::remove_dir_all(path).map_err(|source| RunError::Io {
-                command: format!("rm -rf {p}"),
-                source,
-            })?;
+    fn base_command(&self, cwd: &Path) -> Command {
+        let cmd = Command::new("git")
+            .current_dir(cwd)
+            .timeout(self.timeout)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", AUTHOR.0)
+            .env("GIT_AUTHOR_EMAIL", AUTHOR.1)
+            .env("GIT_COMMITTER_NAME", AUTHOR.0)
+            .env("GIT_COMMITTER_EMAIL", AUTHOR.1);
+        match self.ssh_command() {
+            Some(ssh) => cmd.env("GIT_SSH_COMMAND", ssh),
+            None => cmd,
         }
-        self.git.run(&["worktree", "prune"])?;
+    }
+
+    /// `git <args>` in the working tree.
+    pub fn command<I, S>(&self, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.base_command(&self.dir).args(args)
+    }
+
+    fn run<I, S>(&self, args: I) -> Result<Output, GitError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Ok(self.command(args).run_checked()?)
+    }
+
+    fn text<I, S>(&self, args: I) -> Result<String, GitError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Ok(self.run(args)?.stdout_lossy().trim().to_owned())
+    }
+
+    /// The commit `HEAD` points at.
+    pub fn head(&self) -> Result<String, GitError> {
+        self.text(["rev-parse", "HEAD"])
+    }
+
+    /// The checked-out branch (`HEAD` if detached).
+    pub fn branch(&self) -> Result<String, GitError> {
+        self.text(["rev-parse", "--abbrev-ref", "HEAD"])
+    }
+
+    /// `git fetch origin <branch>`.
+    pub fn fetch(&self, branch: &str) -> Result<(), GitError> {
+        self.run(["fetch", "--quiet", "origin", branch])?;
         Ok(())
     }
-}
 
-/// A worktree Jacquard owns (or any checkout it may commit in).
-#[derive(Debug, Clone)]
-pub struct Worktree {
-    git: Git,
-}
-
-impl Worktree {
-    /// Treat the checkout of `repo` itself as the worktree.
-    pub fn of(repo: &Repo) -> Self {
-        Self {
-            git: repo.git.clone(),
-        }
+    /// The fetched tip of `origin/<branch>`.
+    pub fn remote_head(&self, branch: &str) -> Result<String, GitError> {
+        self.text(["rev-parse", &format!("refs/remotes/origin/{branch}")])
     }
 
-    /// Its directory.
-    pub fn dir(&self) -> &Path {
-        &self.git.dir
-    }
-
-    /// The `HEAD` commit.
-    pub fn head(&self) -> Result<String, GitError> {
-        self.git.run(&["rev-parse", "HEAD"])
-    }
-
-    /// Paths with uncommitted changes (tracked or not), relative to the
-    /// worktree root, sorted.
-    pub fn changed_files(&self) -> Result<Vec<String>, GitError> {
-        let out = self
-            .git
-            .run(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
-        let mut files = Vec::new();
-        let mut entries = out.split('\0').filter(|e| !e.is_empty());
-        while let Some(e) = entries.next() {
-            let (status, path) = e.split_at(e.len().min(3));
-            files.push(path.to_owned());
-            // A rename or copy is followed by its source path.
-            if status.starts_with(['R', 'C']) {
-                if let Some(src) = entries.next() {
-                    files.push(src.to_owned());
-                }
-            }
-        }
-        files.sort();
-        files.dedup();
-        Ok(files)
-    }
-
-    /// Commit the changes to `allowed` paths with `message`. Refuses (and
-    /// commits nothing) if anything else changed, or if nothing did.
-    /// Returns the new commit.
-    pub fn commit(
-        &self,
-        allowed: &[&str],
-        message: &str,
-        author: &Author,
-    ) -> Result<String, GitError> {
-        let changed = self.changed_files()?;
-        let unexpected: Vec<String> = changed
-            .iter()
-            .filter(|f| !allowed.contains(&f.as_str()))
-            .cloned()
-            .collect();
-        if !unexpected.is_empty() {
-            return Err(GitError::Unexpected(unexpected));
-        }
-        if changed.is_empty() {
-            return Err(GitError::NothingToCommit);
-        }
-        let mut add = vec!["add".to_owned(), "--".to_owned()];
-        add.extend(changed);
-        self.git.run(&add)?;
-        let mut commit = author.config().to_vec();
-        commit.extend(
-            ["commit", "--quiet", "--no-verify", "-m", message]
-                .iter()
-                .map(|s| (*s).to_owned()),
-        );
-        self.git.run(&commit)?;
+    /// A clean worktree at the tip of `origin/<branch>`, on `branch`:
+    /// fetch, hard reset, and remove anything untracked. Returns the
+    /// commit.
+    pub fn sync(&self, branch: &str) -> Result<String, GitError> {
+        self.fetch(branch)?;
+        let remote = format!("origin/{branch}");
+        self.run(["checkout", "--quiet", "--force", "-B", branch, &remote])?;
+        self.reset_hard(&remote)?;
+        self.run(["clean", "--quiet", "-fdx"])?;
         self.head()
     }
 
-    /// Rebase local commits onto `upstream` (a commit or ref). On conflict
-    /// the rebase is aborted, leaving `HEAD` and the tree as they were.
-    pub fn rebase_or_abort(&self, upstream: &str, author: &Author) -> Result<Rebase, GitError> {
-        let mut rebase = author.config().to_vec();
-        rebase.extend([
-            "rebase".into(),
-            "--quiet".into(),
-            check_arg(upstream)?.into(),
-        ]);
-        let cmd = self.git.command(&rebase);
-        let out = cmd.run()?;
-        if out.status.success() {
-            return Ok(Rebase::Rebased(self.head()?));
-        }
-        let conflicts = self
-            .git
-            .run(&["diff", "--name-only", "--diff-filter=U"])
-            .unwrap_or_default();
-        // No rebase in progress: it never started (bad upstream, dirty tree).
-        if !self.git.ok(&["rebase", "--abort"])? {
-            return Err(RunError::Failed {
-                command: cmd.to_string(),
-                code: out.status.code(),
-                stderr: out.stderr_lossy(),
-            }
-            .into());
-        }
-        Ok(Rebase::Aborted(
-            conflicts
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        ))
-    }
-
-    /// `git push <remote> HEAD:<dst>`. `Ok(false)` if the remote refused
-    /// (e.g. not a fast-forward): fetch, rebase and retry, or give up.
-    pub fn push(&self, remote: &str, dst: &str) -> Result<bool, GitError> {
-        let refspec = format!("HEAD:{}", check_arg(dst)?);
-        self.git
-            .ok(&["push", "--quiet", check_arg(remote)?, &refspec])
-    }
-
-    /// Discard everything uncommitted and move `HEAD` to `rev`.
+    /// `git reset --hard <rev>`.
     pub fn reset_hard(&self, rev: &str) -> Result<(), GitError> {
-        self.git
-            .run(&["reset", "--quiet", "--hard", check_arg(rev)?])?;
-        self.git.run(&["clean", "-fdq"])?;
+        self.run(["reset", "--quiet", "--hard", rev])?;
         Ok(())
+    }
+
+    /// Paths that differ from `HEAD` in the worktree or index, untracked
+    /// files included (the stage guard's file half).
+    pub fn changed_paths(&self) -> Result<Vec<String>, GitError> {
+        let out = self.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+        let text = out.stdout_lossy();
+        let mut paths = Vec::new();
+        let mut entries = text.split('\0').filter(|e| !e.is_empty());
+        while let Some(e) = entries.next() {
+            let (status, path) = e.split_at_checked(3).unwrap_or(("", e));
+            paths.push(path.to_owned());
+            // Renames and copies carry the source path as the next entry.
+            if status.starts_with(['R', 'C']) {
+                if let Some(from) = entries.next() {
+                    paths.push(from.to_owned());
+                }
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    /// Paths staged for the next commit.
+    pub fn staged(&self) -> Result<Vec<String>, GitError> {
+        Ok(self
+            .text(["diff", "--cached", "--name-only"])?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// `git add -- <paths>`.
+    pub fn add(&self, paths: &[&str]) -> Result<(), GitError> {
+        self.run(["add", "--"].iter().chain(paths))?;
+        Ok(())
+    }
+
+    /// Commit what is staged; returns the new commit.
+    pub fn commit(&self, message: &str) -> Result<String, GitError> {
+        self.run(["commit", "--quiet", "--no-verify", "-m", message])?;
+        self.head()
+    }
+
+    /// A file's content at `rev`, if it exists there.
+    pub fn show(&self, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+        let out = self.command(["show", &format!("{rev}:{path}")]).run()?;
+        Ok(out.status.success().then(|| out.stdout_lossy()))
+    }
+
+    /// Up to `limit` commits that touched `path`, newest first.
+    pub fn log_path(&self, path: &str, limit: usize) -> Result<Vec<String>, GitError> {
+        Ok(self
+            .text(["log", "--format=%H", "-n", &limit.to_string(), "--", path])?
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Push `HEAD` to `origin/<branch>`. If the branch moved, fetch and
+    /// rebase onto it and push once more; a conflicting rebase is aborted
+    /// (DESIGN.md §13.5: rebase if `main` moved, abandon on conflict).
+    /// The caller resets to its pre-change commit on anything but
+    /// [`Push::Pushed`] (Loom's reset-on-push-failure).
+    pub fn push_or_rebase(&self, branch: &str) -> Result<Push, GitError> {
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        let first = self
+            .command(["push", "--quiet", "origin", &refspec])
+            .run()?;
+        if first.status.success() {
+            return Ok(Push::Pushed { rebased: false });
+        }
+        self.fetch(branch)?;
+        let onto = format!("origin/{branch}");
+        let rebase = self.command(["rebase", "--quiet", &onto]).run()?;
+        if !rebase.status.success() {
+            // Best effort: if the abort fails too, the caller's reset cleans up.
+            let _ = self.command(["rebase", "--abort"]).run();
+            return Ok(Push::Conflict(
+                format!("{}{}", rebase.stdout_lossy(), rebase.stderr_lossy())
+                    .trim()
+                    .to_owned(),
+            ));
+        }
+        let second = self
+            .command(["push", "--quiet", "origin", &refspec])
+            .run()?;
+        if second.status.success() {
+            Ok(Push::Pushed { rebased: true })
+        } else {
+            Ok(Push::Rejected(second.stderr_lossy().trim().to_owned()))
+        }
+    }
+}
+
+/// The commit `reference` (a branch name, a full ref, or `None` for
+/// `HEAD`) points at in the repository at `url`, without cloning it
+/// (`git ls-remote`; DESIGN.md §13.1 polling).
+pub fn ls_remote(
+    url: &str,
+    reference: Option<&str>,
+    timeout: Duration,
+) -> Result<Option<String>, GitError> {
+    let want = match reference {
+        None => "HEAD".to_owned(),
+        Some(r) if r.starts_with("refs/") => r.to_owned(),
+        Some(r) => format!("refs/heads/{r}"),
+    };
+    let out = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["ls-remote", "--", url, &want])
+        .timeout(timeout)
+        .run_checked()?;
+    Ok(out
+        .stdout_lossy()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .find(|(_, r)| *r == want)
+        .map(|(sha, _)| sha.to_owned()))
+}
+
+/// Test fixtures: throwaway repositories (also used by the controller's
+/// pipeline tests, through the `testing` feature).
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use std::path::{Path, PathBuf};
+
+    use super::{GitError, Repo};
+
+    /// A fresh empty directory under the system temp dir.
+    pub fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jacquard-git-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn write(dir: &Path, files: &[(&str, &str)]) -> Result<(), GitError> {
+        for (path, text) in files {
+            std::fs::write(dir.join(path), text).map_err(|e| GitError::Other(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// A bare `<root>/origin.git` with one commit on `main` holding
+    /// `files`, and a clone of it at `<root>/<clone>`.
+    pub fn origin_with(
+        root: &Path,
+        files: &[(&str, &str)],
+        clone: &str,
+    ) -> Result<(PathBuf, Repo), GitError> {
+        let origin = root.join("origin.git");
+        let seed = Repo::open(root.join("seed"));
+        std::fs::create_dir_all(seed.dir()).map_err(|e| GitError::Other(e.to_string()))?;
+        Repo::open(root).run(["init", "--quiet", "--bare", "-b", "main", "origin.git"])?;
+        seed.run(["init", "--quiet", "-b", "main"])?;
+        seed.run(["config", "core.autocrlf", "false"])?;
+        write(seed.dir(), files)?;
+        seed.run(["add", "-A"])?;
+        seed.commit("initial")?;
+        seed.run(["remote", "add", "origin", &origin.display().to_string()])?;
+        seed.run(["push", "--quiet", "origin", "main"])?;
+        let clone = another_clone(root, &origin, clone)?;
+        Ok((origin, clone))
+    }
+
+    /// Another clone of `origin` at `<root>/<name>` (e.g. a human pushing).
+    pub fn another_clone(root: &Path, origin: &Path, name: &str) -> Result<Repo, GitError> {
+        let repo =
+            Repo::clone_or_open(&origin.display().to_string(), root.join(name), "main", None)?;
+        repo.run(["config", "core.autocrlf", "false"])?;
+        Ok(repo)
+    }
+
+    /// Write `files`, commit everything and push to `origin/main`.
+    pub fn commit_and_push(
+        repo: &Repo,
+        files: &[(&str, &str)],
+        msg: &str,
+    ) -> Result<String, GitError> {
+        write(repo.dir(), files)?;
+        repo.run(["add", "-A"])?;
+        let sha = repo.commit(msg)?;
+        repo.run(["push", "--quiet", "origin", "HEAD:refs/heads/main"])?;
+        Ok(sha)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
+    use super::testing::*;
     use super::*;
 
-    /// A fresh directory with an `origin` bare repo and a clone `main`
-    /// holding one commit of `flake.lock` and `placement.toml`.
-    fn setup(name: &str) -> (PathBuf, Repo) {
-        let root = std::env::temp_dir().join(format!("jacquard-git-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(["-c", "init.defaultBranch=main"])
-                .args(args)
-                .run_checked();
-            assert!(out.is_ok(), "{args:?}: {out:?}");
-        };
-        git(&root, &["init", "--quiet", "--bare", "origin"]);
-        git(&root, &["clone", "--quiet", "origin", "main"]);
-        let repo = Repo::open(root.join("main"));
-        fs::write(repo.dir().join("flake.lock"), "a\nb\nc\n").unwrap();
-        fs::write(repo.dir().join("placement.toml"), "x = 1\n").unwrap();
-        let main = Worktree::of(&repo);
-        main.commit(
-            &["flake.lock", "placement.toml"],
-            "init",
-            &Author::default(),
+    fn read(repo: &Repo, path: &str) -> String {
+        std::fs::read_to_string(repo.dir().join(path)).unwrap()
+    }
+
+    #[test]
+    fn sync_changes_commit_and_history() {
+        let root = temp_dir("basic");
+        let (_, repo) =
+            origin_with(&root, &[("flake.lock", "v1\n"), ("a", "a\n")], "work").unwrap();
+        let first = repo.sync("main").unwrap();
+        assert_eq!(repo.branch().unwrap(), "main");
+        assert!(repo.changed_paths().unwrap().is_empty());
+
+        std::fs::write(repo.dir().join("flake.lock"), "v2\n").unwrap();
+        std::fs::write(repo.dir().join("new"), "x").unwrap();
+        assert_eq!(repo.changed_paths().unwrap(), ["flake.lock", "new"]);
+        // sync throws local edits and untracked files away.
+        assert_eq!(repo.sync("main").unwrap(), first);
+        assert!(repo.changed_paths().unwrap().is_empty());
+        assert_eq!(read(&repo, "flake.lock"), "v1\n");
+
+        std::fs::write(repo.dir().join("flake.lock"), "v2\n").unwrap();
+        repo.add(&["flake.lock"]).unwrap();
+        assert_eq!(repo.staged().unwrap(), ["flake.lock"]);
+        let second = repo.commit("chore: update x").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            repo.log_path("flake.lock", 10).unwrap(),
+            [second.clone(), first.clone()]
+        );
+        assert_eq!(
+            repo.show(&first, "flake.lock").unwrap().as_deref(),
+            Some("v1\n")
+        );
+        assert_eq!(repo.show(&first, "missing").unwrap(), None);
+        assert_eq!(
+            repo.push_or_rebase("main").unwrap(),
+            Push::Pushed { rebased: false }
+        );
+        repo.fetch("main").unwrap();
+        assert_eq!(repo.remote_head("main").unwrap(), second);
+    }
+
+    #[test]
+    fn rebases_when_main_moved_and_aborts_on_conflict() {
+        let root = temp_dir("rebase");
+        let (origin, ours) = origin_with(
+            &root,
+            &[("flake.lock", "v1\n"), ("placement.toml", "p1\n")],
+            "ours",
         )
         .unwrap();
-        assert!(main.push("origin", "main").unwrap());
-        (root, repo)
-    }
+        let human = another_clone(&root, &origin, "human").unwrap();
+        ours.sync("main").unwrap();
 
-    /// Another writer: commit on the main checkout (synced first) and push.
-    fn upstream_commit(repo: &Repo, file: &str, text: &str) -> String {
-        let main = Worktree::of(repo);
-        repo.fetch("origin", "main").unwrap();
-        main.reset_hard("FETCH_HEAD").unwrap();
-        fs::write(repo.dir().join(file), text).unwrap();
-        main.commit(&[file], "upstream", &Author::default())
-            .unwrap();
-        assert!(main.push("origin", "main").unwrap());
-        main.head().unwrap()
+        // Someone else changed another file: rebase and push.
+        commit_and_push(&human, &[("placement.toml", "p2\n")], "placement").unwrap();
+        std::fs::write(ours.dir().join("flake.lock"), "v2\n").unwrap();
+        ours.add(&["flake.lock"]).unwrap();
+        ours.commit("chore: update hello").unwrap();
+        assert_eq!(
+            ours.push_or_rebase("main").unwrap(),
+            Push::Pushed { rebased: true }
+        );
+        assert_eq!(read(&ours, "placement.toml"), "p2\n");
+        ours.fetch("main").unwrap();
+        assert_eq!(ours.head().unwrap(), ours.remote_head("main").unwrap());
+
+        // Someone else changed the lock too: conflict, aborted, not pushed.
+        human.sync("main").unwrap();
+        commit_and_push(&human, &[("flake.lock", "v3-human\n")], "manual bump").unwrap();
+        let before = ours.head().unwrap();
+        std::fs::write(ours.dir().join("flake.lock"), "v3-ours\n").unwrap();
+        ours.add(&["flake.lock"]).unwrap();
+        let mine = ours.commit("chore: update hello").unwrap();
+        match ours.push_or_rebase("main").unwrap() {
+            Push::Conflict(why) => assert!(why.contains("flake.lock"), "{why}"),
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        // The rebase was aborted: our commit is intact and unpushed.
+        assert_eq!(ours.head().unwrap(), mine);
+        assert!(ours.changed_paths().unwrap().is_empty());
+        ours.reset_hard(&before).unwrap();
+        assert_eq!(
+            ours.sync("main").unwrap(),
+            ours.remote_head("main").unwrap()
+        );
+        assert_eq!(read(&ours, "flake.lock"), "v3-human\n");
     }
 
     #[test]
-    fn worktree_commit_and_stage_guard() {
-        let (root, repo) = setup("commit");
-        let base = repo.rev_parse("HEAD").unwrap();
-        let wt = repo.worktree_add(&root.join("wt"), &base).unwrap();
-        assert_eq!(wt.head().unwrap(), base);
-        assert!(wt.changed_files().unwrap().is_empty());
+    fn ls_remote_reads_heads() {
+        let root = temp_dir("ls-remote");
+        let (origin, repo) = origin_with(&root, &[("a", "1")], "work").unwrap();
+        let url = origin.display().to_string();
+        let head = repo.head().unwrap();
+        let t = Duration::from_secs(30);
+        assert_eq!(ls_remote(&url, None, t).unwrap(), Some(head.clone()));
+        assert_eq!(
+            ls_remote(&url, Some("main"), t).unwrap(),
+            Some(head.clone())
+        );
+        assert_eq!(
+            ls_remote(&url, Some("refs/heads/main"), t).unwrap(),
+            Some(head)
+        );
+        assert_eq!(ls_remote(&url, Some("nope"), t).unwrap(), None);
+        assert!(ls_remote(&root.join("missing").display().to_string(), None, t).is_err());
+    }
+
+    #[test]
+    fn deploy_key_goes_into_the_ssh_command() {
+        let repo = Repo::open("/x").with_ssh_key("/run/keys/deploy").unwrap();
+        assert_eq!(
+            repo.ssh_command().as_deref(),
+            Some("ssh -i '/run/keys/deploy' -o IdentitiesOnly=yes -o BatchMode=yes")
+        );
+        let envs: Vec<String> = repo
+            .command(["status"])
+            .get_envs()
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(envs.contains(&"GIT_SSH_COMMAND".to_owned()));
         assert!(matches!(
-            wt.commit(&["flake.lock"], "m", &Author::default()),
-            Err(GitError::NothingToCommit)
+            Repo::open("/x").with_ssh_key("/k'; rm -rf /"),
+            Err(GitError::BadKeyPath(_))
         ));
-
-        fs::write(wt.dir().join("flake.lock"), "a\nB\nc\n").unwrap();
-        fs::write(wt.dir().join("stray"), "x").unwrap();
-        let err = wt
-            .commit(&["flake.lock"], "bump", &Author::default())
-            .unwrap_err();
-        assert!(
-            matches!(&err, GitError::Unexpected(f) if f == &["stray".to_owned()]),
-            "{err:?}"
-        );
-        assert_eq!(wt.head().unwrap(), base, "nothing was committed");
-
-        fs::remove_file(wt.dir().join("stray")).unwrap();
-        let c = wt
-            .commit(&["flake.lock"], "bump hello", &Author::default())
-            .unwrap();
-        assert_ne!(c, base);
-        assert!(wt.changed_files().unwrap().is_empty());
-        // The main checkout is untouched.
-        assert_eq!(
-            fs::read_to_string(repo.dir().join("flake.lock")).unwrap(),
-            "a\nb\nc\n"
-        );
-
-        // Re-adding over a leftover worktree starts clean.
-        fs::write(wt.dir().join("flake.lock"), "dirty").unwrap();
-        let wt2 = repo.worktree_add(&root.join("wt"), &base).unwrap();
-        assert!(wt2.changed_files().unwrap().is_empty());
-        repo.worktree_remove(wt2.dir()).unwrap();
-        assert!(!root.join("wt").exists());
-        assert!(matches!(repo.rev_parse("-x"), Err(GitError::InvalidArg(_))));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn rebases_onto_a_moved_upstream_or_aborts() {
-        let (root, repo) = setup("rebase");
-        let base = repo.rev_parse("HEAD").unwrap();
-        let author = Author::default();
-
-        // Upstream touched another file: the rebase goes through.
-        let wt = repo.worktree_add(&root.join("ok"), &base).unwrap();
-        fs::write(wt.dir().join("flake.lock"), "a\nB\nc\n").unwrap();
-        wt.commit(&["flake.lock"], "bump", &author).unwrap();
-        let up = upstream_commit(&repo, "placement.toml", "x = 2\n");
-        repo.fetch("origin", "main").unwrap();
-        let Rebase::Rebased(head) = wt.rebase_or_abort("origin/main", &author).unwrap() else {
-            panic!("expected a clean rebase");
-        };
-        assert_eq!(repo.rev_parse(&format!("{head}~1")).unwrap(), up);
-        assert_eq!(
-            fs::read_to_string(wt.dir().join("placement.toml")).unwrap(),
-            "x = 2\n"
-        );
-        assert!(wt.push("origin", "main").unwrap());
-
-        // Upstream changed the same line: aborted, nothing moved.
-        let wt = repo.worktree_add(&root.join("conflict"), &head).unwrap();
-        fs::write(wt.dir().join("placement.toml"), "x = 3\n").unwrap();
-        let mine = wt.commit(&["placement.toml"], "mine", &author).unwrap();
-        upstream_commit(&repo, "placement.toml", "x = 4\n");
-        // A stale push is refused.
-        assert!(!wt.push("origin", "main").unwrap());
-        repo.fetch("origin", "main").unwrap();
-        assert_eq!(
-            wt.rebase_or_abort("origin/main", &author).unwrap(),
-            Rebase::Aborted(vec!["placement.toml".into()])
-        );
-        assert_eq!(wt.head().unwrap(), mine);
-        assert!(wt.changed_files().unwrap().is_empty());
-        wt.reset_hard(&head).unwrap();
-        assert_eq!(wt.head().unwrap(), head);
-        let _ = fs::remove_dir_all(&root);
+        assert_eq!(Repo::open("/x").ssh_command(), None);
     }
 }

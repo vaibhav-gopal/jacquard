@@ -690,6 +690,37 @@ only new failures block.
     supersedes the pending one
   - `manual`: never moves until told to
 
+As built (M4):
+- **Pipeline** (`jacquard-controller::pipeline`, ported from Loom's
+  `cd.py`): each poll pins both sources, bumps watched and scheduled
+  inputs, and makes a release when a locked ref moved. A bump runs in the
+  controller's clone, reset to `origin/<branch>` first: `nix flake update
+  <input>`, the **stage guard** (only `flake.lock` changed, and in it only
+  that input's subtree), evaluation and build, **regression-only gating**
+  (failures are re-evaluated at the pre-bump lock and only new ones
+  refuse the bump), then a commit of `flake.lock` alone and a push. If
+  `main` moved, it rebases and pushes again; on conflict or a failed push
+  the local commit is reset away and the next poll tries again. The
+  controller holds one mutex around the pipeline (Loom's `flock`).
+- **Triggers**: `--watch INPUT[:checks]` polls an input's upstream with
+  `git ls-remote`; with `:checks` a commit is bumped only once every
+  GitHub check run passed (`success` or `skipped`, as Loom's gate), read
+  through `curl` with an optional header file so a token never appears in
+  an argv. `--schedule INPUT=EVERY[:auto|approve]` bumps on a timer, gated
+  `approve` unless `:auto`.
+- **Gating** (`rollout`): `auto` machines roll out by `policy.wave`; a
+  wave starts once every changed `auto` machine of the earlier waves
+  reported healthy on the release. `approve` and `manual` machines wait
+  for `jacquard approve <release> [machine…]`, and a newer release
+  supersedes a pending one. Unchanged machines are released at once, and a
+  machine waiting for a builder never holds a wave. Rollout state per
+  (release, machine) is in `GET /api/v1/status`.
+- **`jacquard-git`**: a clone per source (`Repo::clone_or_open`, `sync`
+  resets to the remote branch), `changed_paths`/`staged` for the stage
+  guard, `commit`, and `push_or_rebase`; pushes and fetches use the deploy
+  key (`GIT_SSH_COMMAND` with `IdentitiesOnly`) and never prompt. Tested
+  against temporary repos.
+
 ### 13.6 Deliver, activate, verify (agent)
 1. The agent long-polls for its desired state, per unit.
 2. It realises paths from the fleet cache, with signatures checked.
@@ -737,18 +768,21 @@ As built (M2):
   is never retried until a release changes it. The agent unit has
   `restartIfChanged = false`, and after a successful switch it exits so
   systemd restarts it from the new generation.
-- **Deployments source**: with `--deployments` the poller also pins the
-  deployments repo and merges its `app:<name>` units into the plan; a
-  release's source key is both locked refs. Agents activate units in order
-  agent, system, home, apps.
+- **Deployments source**: with `--deployments <git URL>` the controller
+  keeps a clone of the deployments repo in its state directory, evaluates
+  it with the machine source and merges its `app:<name>` units into the
+  plan (§13.5, as built M4). Without `--machines` it is an apps-only
+  controller: machines come from `jacquard.toml`. Agents activate units in
+  order agent, system, home, apps.
 - **Builders** (§13.4): `--builder <system>=<store-uri>` (module option
   `builders`); a machine's derivations build with
-  `nix build --builders "<uri> <system>"`, others on the controller. Before
-  building, each builder is checked with `nix store info --store <uri>`.
-  If it is down, its machines keep their previous desired state and plan
-  entry and are recorded as *waiting* (the release is partial); a later
-  poll retries them as soon as the builder answers, even with no new
-  revision.
+  `nix build --builders "<uri> <system>"`, others on the controller (or
+  through its `nix.conf` builders). Before building, the builder is checked
+  with `nix store info --store <uri>` (the answer is reused for a minute).
+  If it is down, or Nix reports no machine for the system, its machines
+  keep their previous desired state and plan entry and are recorded as
+  *waiting* (the release is partial); the next poll re-evaluates and
+  retries them, even with no new revision.
 - **Tags**: a `WhoIs` peer counts as a fleet machine only if it carries one
   of the agent tags (`--agent-tag`, module option `agentTags`, default
   `tag:jacquard`); others are denied and audited.
@@ -761,7 +795,6 @@ As built (M2):
   layered machine's *active* generation still contains the layer's agent
   unit (a regular file, so a masked unit counts as missing). Exit 2 on any
   drift.
-- Not yet: approvals, waves and `manual` policy (M4).
 
 ### 13.8 Push mode
 `jacquard deploy <machine> [--unit U] --push` builds locally or on the
@@ -808,6 +841,18 @@ As built (M1):
 | **One input** (e.g. alfred's code, fleet-wide) | lock splicing: restore that input's previous locked node in the deployments repo and run it through the pipeline |
 
 Rollbacks are releases: audited, gated, verified.
+
+As built (M4):
+- `jacquard rollback --input <name>` splices the input's previous pin back
+  into `flake.lock` (`jacquard_nix::lock::FlakeLock::splice_input`, from
+  Loom's `_previous_locked_node`; the whole subtree of the old node comes
+  with it, so a revision with different inputs of its own stays
+  consistent). The previous pin is found in the last 50 `flake.lock`
+  commits, and the change runs through the pipeline like a bump.
+- `jacquard rollback --release <id>` records a new release with that
+  release's plan and desired state, gated by policy.
+- Both, like `jacquard approve`, are typed `POST` actions the controller
+  takes from loopback only until people have tailnet identities (M6).
 
 ## 15. Tailscale integration
 
@@ -952,10 +997,8 @@ jacquard/
     per-platform `path:` subflakes), proving it deploys without any changes
     (as built: `nix/tests/fixtures/dotfiles`, read by `jacquard plan` in
     the `dotfiles-plan` VM test, offline through the registry)
-- **`jacquard-git`** (as built): `Repo::worktree_add` (clean, detached),
-  `Worktree::commit` (only allowed paths, else refused),
-  `rebase_or_abort`, `push`, `reset_hard`, over the `git` CLI with argv
-  only; tested against temporary repos.
+- **`jacquard-git`** (as built): see §13.5; over the `git` CLI with argv
+  only.
 
 ## 20. What carries over
 

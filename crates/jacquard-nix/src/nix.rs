@@ -288,6 +288,21 @@ impl Nix {
         Ok(())
     }
 
+    /// The argv of [`Nix::flake_update`].
+    pub fn flake_update_command(&self, dir: &std::path::Path, inputs: &[&str]) -> Command {
+        self.command("flake")
+            .arg("update")
+            .args(inputs)
+            .current_dir(dir)
+    }
+
+    /// `nix flake update <inputs>` in the flake at `dir` (rewrites its
+    /// `flake.lock`; DESIGN.md §13.2).
+    pub fn flake_update(&self, dir: &std::path::Path, inputs: &[&str]) -> Result<(), NixError> {
+        self.flake_update_command(dir, inputs).run_checked()?;
+        Ok(())
+    }
+
     /// `nix flake metadata --json <flakeref>`.
     pub fn flake_metadata(&self, flakeref: &str) -> Result<FlakeMetadata, NixError> {
         let cmd = self.command("flake").args(["metadata", "--json", flakeref]);

@@ -20,6 +20,7 @@ fn long_poll_report_and_identity() {
         db: db.clone(),
         identity: Box::new(Allowlist::parse(&["box=127.0.0.1"]).unwrap()),
         max_wait: Duration::from_secs(5),
+        pipeline: None,
     });
     let addr = spawn("127.0.0.1:0", ctx).unwrap();
     let base = format!("http://{addr}");
@@ -92,4 +93,35 @@ fn long_poll_report_and_identity() {
     let status = store.status().unwrap();
     assert_eq!(status.events[0].kind, "denied");
     assert_eq!(status.events[0].actor, "box");
+
+    // Typed actions from loopback: a release rollback, an approval with
+    // nothing pending, an input rollback without a deployments repo.
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let post = |route: &str, body: serde_json::Value| {
+        let mut resp = http
+            .post(format!("{base}/api/v1/{route}"))
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        let code = resp.status().as_u16();
+        (code, resp.body_mut().read_to_string().unwrap())
+    };
+    let (code, body) = post("rollback", serde_json::json!({ "release": 1 }));
+    assert_eq!(code, 200, "{body}");
+    let r: jacquard_api::RollbackResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!((r.outcome.as_str(), r.release), ("released", Some(4)));
+    let d = client
+        .desired(Some(3), Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(d.desired.units[0].path, "/nix/store/aaa-system");
+    let (code, body) = post("approve", serde_json::json!({ "release": 4 }));
+    assert_eq!(code, 409, "{body}");
+    let (code, _) = post("rollback", serde_json::json!({ "input": "hello" }));
+    assert_eq!(code, 409);
+    let (code, _) = post("rollback", serde_json::json!({}));
+    assert_eq!(code, 400);
 }

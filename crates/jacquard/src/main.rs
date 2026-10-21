@@ -36,9 +36,14 @@ enum Command {
     Place(commands::place::PlaceArgs),
     /// Run a project's app manifest locally.
     Dev(commands::dev::DevArgs),
-    /// The controller daemon: polls the machine source, creates releases,
-    /// serves agents.
-    Controller(commands::controller::ControllerArgs),
+    /// The controller daemon: polls the sources, bumps inputs, creates and
+    /// gates releases, serves agents.
+    Controller(Box<commands::controller::ControllerArgs>),
+    /// Approve a release that waits for approval (`approve` or `manual`
+    /// machines, scheduled bumps).
+    Approve(commands::actions::ApproveArgs),
+    /// Roll back one input (lock splicing) or a whole release.
+    Rollback(commands::actions::RollbackArgs),
     /// The per-machine agent daemon (run by the Jacquard layer).
     #[command(hide = true)]
     Agent(commands::agent::AgentArgs),
@@ -54,6 +59,8 @@ fn main() -> ExitCode {
         Command::Drift(args) => commands::drift::run(args),
         Command::Place(args) => commands::place::run(args),
         Command::Controller(args) => commands::controller::run(args),
+        Command::Approve(args) => commands::actions::approve(args),
+        Command::Rollback(args) => commands::actions::rollback(args),
         Command::Agent(args) => commands::agent::run(args),
     };
     result.unwrap_or_else(|e| {
@@ -215,8 +222,8 @@ mod tests {
         };
         assert!(args.action.is_some());
         assert!(Cli::try_parse_from(["jacquard", "controller", "release"]).is_err());
-        // The deployments source needs the machine source; tags default.
-        assert!(Cli::try_parse_from(["jacquard", "controller", "--deployments", "d"]).is_err());
+        // A deployments repo alone is an apps-only controller; tags default.
+        assert!(Cli::try_parse_from(["jacquard", "controller", "--deployments", "d"]).is_ok());
         let cli = Cli::try_parse_from([
             "jacquard",
             "controller",
@@ -258,5 +265,41 @@ mod tests {
             panic!("expected agent");
         };
         assert_eq!(args.guard_timeout, Some(30));
+    }
+
+    #[test]
+    fn parses_bumps_approve_and_rollback() {
+        let cli = Cli::try_parse_from([
+            "jacquard",
+            "controller",
+            "--deployments",
+            "git@github.com:me/deployments.git",
+            "--deploy-key",
+            "/run/keys/deploy",
+            "--watch",
+            "hello",
+            "--watch",
+            "alfred:checks",
+            "--schedule",
+            "nixpkgs=1w",
+        ])
+        .unwrap();
+        let Command::Controller(args) = cli.command else {
+            panic!("expected controller");
+        };
+        assert_eq!(args.serve.watch, ["hello", "alfred:checks"]);
+        let cli = Cli::try_parse_from(["jacquard", "approve", "7", "a1", "a2"]).unwrap();
+        let Command::Approve(args) = cli.command else {
+            panic!("expected approve");
+        };
+        assert_eq!((args.release, args.machines.len()), (7, 2));
+        assert_eq!(args.url.controller, "http://127.0.0.1:7840");
+        assert!(Cli::try_parse_from(["jacquard", "rollback", "--input", "hello"]).is_ok());
+        assert!(Cli::try_parse_from(["jacquard", "rollback", "--release", "3"]).is_ok());
+        assert!(Cli::try_parse_from(["jacquard", "rollback"]).is_err());
+        assert!(
+            Cli::try_parse_from(["jacquard", "rollback", "--input", "x", "--release", "3"])
+                .is_err()
+        );
     }
 }

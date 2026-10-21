@@ -114,6 +114,18 @@ pub struct SpliceReport {
     pub removed: Vec<String>,
 }
 
+/// A direct input's upstream repository (see [`FlakeLock::upstream`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    /// A URL `git ls-remote` understands.
+    pub url: String,
+    /// The branch or ref the input follows; `None` means the default
+    /// branch (`HEAD`).
+    pub reference: Option<String>,
+    /// `(owner, repo)` for GitHub inputs (the checks gate).
+    pub github: Option<(String, String)>,
+}
+
 impl SpliceReport {
     /// Whether the splice changed anything.
     pub fn is_noop(&self) -> bool {
@@ -323,6 +335,103 @@ impl FlakeLock {
             to,
             imported,
             removed,
+        })
+    }
+
+    /// The stage guard's lock half (DESIGN.md §13.2, after Loom's
+    /// `update_bundle`): the direct inputs other than `input` whose locked
+    /// subtree differs between `self` (before) and `after`, plus any input
+    /// added or removed. Empty means only `input`'s nodes changed. Subtrees
+    /// are compared by content, so Nix renaming node keys (`x_2`) is not a
+    /// change.
+    pub fn changed_outside(
+        &self,
+        after: &FlakeLock,
+        input: &str,
+    ) -> Result<Vec<String>, LockError> {
+        let (old, new) = (self.direct_inputs()?, after.direct_inputs()?);
+        let mut changed = Vec::new();
+        for name in old
+            .keys()
+            .chain(new.keys().filter(|k| !old.contains_key(*k)))
+        {
+            if name == input {
+                continue;
+            }
+            let a = old
+                .get(name)
+                .map(|r| self.canonical_ref(r, 0))
+                .transpose()?;
+            let b = new
+                .get(name)
+                .map(|r| after.canonical_ref(r, 0))
+                .transpose()?;
+            if a != b {
+                changed.push(name.clone());
+            }
+        }
+        // The root node itself (anything but its inputs) must not change.
+        let strip = |n: &Node| Node {
+            inputs: IndexMap::new(),
+            ..n.clone()
+        };
+        if strip(self.root_node()?) != strip(after.root_node()?) {
+            changed.push(self.root.clone());
+        }
+        Ok(changed)
+    }
+
+    /// A node and everything under it as one value, independent of keys.
+    fn canonical(&self, key: &str, depth: usize) -> Result<Value, LockError> {
+        if depth > 64 {
+            return Err(LockError::MissingNode(key.to_owned()));
+        }
+        let node = self.node(key)?;
+        let mut inputs = Map::new();
+        for (name, r) in &node.inputs {
+            inputs.insert(name.clone(), self.canonical_ref(r, depth + 1)?);
+        }
+        let mut v = serde_json::to_value(Node {
+            inputs: IndexMap::new(),
+            ..node.clone()
+        })?;
+        if let Value::Object(o) = &mut v {
+            o.insert("inputs".into(), Value::Object(inputs));
+        }
+        Ok(v)
+    }
+
+    fn canonical_ref(&self, r: &InputRef, depth: usize) -> Result<Value, LockError> {
+        match r {
+            InputRef::Node(k) => self.canonical(k, depth),
+            InputRef::Follows(p) => Ok(serde_json::json!({ "follows": p })),
+        }
+    }
+
+    /// Where a direct input's upstream lives, for polling it with
+    /// `git ls-remote` (DESIGN.md §13.1): `github` and `git` inputs only.
+    pub fn upstream(&self, input: &str) -> Result<Option<Upstream>, LockError> {
+        let node = self.input_node(input)?;
+        let Some(orig) = node.original.as_ref() else {
+            return Ok(None);
+        };
+        let s = |k: &str| orig.get(k).and_then(Value::as_str).map(str::to_owned);
+        let reference = s("ref");
+        Ok(match s("type").as_deref() {
+            Some("github") => match (s("owner"), s("repo")) {
+                (Some(owner), Some(repo)) => Some(Upstream {
+                    url: format!("https://github.com/{owner}/{repo}.git"),
+                    reference,
+                    github: Some((owner, repo)),
+                }),
+                _ => None,
+            },
+            Some("git") => s("url").map(|url| Upstream {
+                url,
+                reference,
+                github: None,
+            }),
+            _ => None,
         })
     }
 

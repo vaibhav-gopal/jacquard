@@ -1,28 +1,21 @@
-//! Releases (DESIGN.md §13.1, §13.3–13.5): poll the machine source and the
-//! deployments source, and when either's locked revision moves, evaluate
-//! the layered plan (with the deployments' `app:<name>` units merged in),
-//! build the affected units (drvPath diff against the previous release) and
-//! record what every machine should run.
+//! Releases (DESIGN.md §13.3–13.5, §14): from an evaluated plan, build the
+//! affected units (drvPath diff against the previous release) and record
+//! what every machine should run.
 //!
-//! - **Regression-only**: a machine whose evaluation or build fails keeps
-//!   its previous desired state (and plan entry); the others proceed.
-//! - **Builders** (§13.4): derivations go to the builder configured for the
-//!   machine's system (`nix build --builders`). If that builder is
-//!   unreachable, the release is **partial**: the machine keeps its previous
-//!   state and is recorded as *waiting*, and the next poll retries it once
-//!   the builder answers, even if no source moved.
+//! Regression-only: a machine whose evaluation or build fails keeps its
+//! previous desired state (and plan entry); the others proceed. A machine
+//! whose builder is unavailable waits the same way (a partial release).
 
 use indexmap::IndexMap;
 use jacquard_activate::StorePath;
 use jacquard_api::{DesiredUnit, MachineDesired};
-use jacquard_nix::{Deployments, MachineSource, Nix, merge_apps};
+use jacquard_nix::SourceEval;
 use jacquard_plan::{Machine, Plan, Policy, Runtime, Sources, Unit, UnitSpec, diff};
 
 use crate::Error;
-use crate::store::Store;
-
-/// How long a builder has to answer the availability check.
-const BUILDER_PING: std::time::Duration = std::time::Duration::from_secs(30);
+use crate::fleet::BuildError;
+use crate::rollout::Gate;
+use crate::store::{Latest, Store};
 
 /// Activation order on the agent (§13.6): agent, system, home, apps.
 fn rank(unit: &Unit) -> u8 {
@@ -39,37 +32,6 @@ fn deliverable(unit: &Unit) -> bool {
     !unit.is_embedded() && unit.drv_path.is_some()
 }
 
-/// Remote builders by Nix system (`aarch64-linux` → `ssh-ng://vgkraken`).
-/// Systems without one build on the controller.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Builders(pub IndexMap<String, String>);
-
-impl Builders {
-    /// Parse `system=store-uri` entries.
-    pub fn parse<S: AsRef<str>>(entries: &[S]) -> Result<Self, String> {
-        let mut map = IndexMap::new();
-        for e in entries {
-            let e = e.as_ref();
-            let (system, uri) = e
-                .split_once('=')
-                .filter(|(s, u)| !s.is_empty() && !u.is_empty() && !u.contains(char::is_whitespace))
-                .ok_or_else(|| format!("expected system=store-uri, got {e:?}"))?;
-            map.insert(system.to_owned(), uri.to_owned());
-        }
-        Ok(Self(map))
-    }
-
-    /// The builder for `system`, if one is configured.
-    pub fn get(&self, system: &str) -> Option<&str> {
-        self.0.get(system).map(String::as_str)
-    }
-
-    /// The `--builders` value for `system` (`<uri> <system>`).
-    pub fn spec(&self, system: &str) -> Option<String> {
-        self.get(system).map(|uri| format!("{uri} {system}"))
-    }
-}
-
 /// What `machine` should run: affected units (or ones without a previous
 /// path) are built with `build` (drvPath → output path); the rest keep
 /// their previous path. Units are in activation order.
@@ -77,8 +39,8 @@ pub fn machine_desired(
     machine: &Machine,
     affected: &[String],
     previous: Option<&MachineDesired>,
-    build: &mut dyn FnMut(&str) -> Result<String, String>,
-) -> Result<MachineDesired, String> {
+    build: &mut dyn FnMut(&str) -> Result<String, BuildError>,
+) -> Result<MachineDesired, BuildError> {
     let mut units = Vec::new();
     for unit in machine.units.iter().filter(|u| deliverable(u)) {
         let old = previous
@@ -88,7 +50,7 @@ pub fn machine_desired(
             Some(p) if !affected.contains(&unit.id) => p,
             _ => {
                 let drv = unit.drv_path.as_deref().unwrap_or_default();
-                build(drv).map_err(|e| format!("building {} ({drv}): {e}", unit.id))?
+                build(drv).map_err(|e| e.map(|m| format!("building {} ({drv}): {m}", unit.id)))?
             }
         };
         units.push(DesiredUnit {
@@ -103,164 +65,99 @@ pub fn machine_desired(
     })
 }
 
-/// The key a polled release is recorded under: both locked refs.
-pub fn source_key(machines: &str, deployments: Option<&str>) -> String {
-    match deployments {
-        Some(d) => format!("{machines} + {d}"),
-        None => machines.to_owned(),
-    }
-}
-
-/// Machines whose system has a builder that `reachable` says is down
-/// (machine → system). `reachable` is asked once per builder.
-pub fn waiting_for_builders(
-    plan: &Plan,
-    builders: &Builders,
-    reachable: &mut dyn FnMut(&str) -> bool,
-) -> IndexMap<String, String> {
-    let mut seen: IndexMap<String, bool> = IndexMap::new();
-    let mut waiting = IndexMap::new();
-    for (name, m) in &plan.machines {
-        let Some(uri) = builders.get(&m.system) else {
-            continue;
-        };
-        let up = *seen.entry(uri.to_owned()).or_insert_with(|| reachable(uri));
-        if !up {
-            waiting.insert(name.clone(), m.system.clone());
-        }
-    }
-    waiting
-}
-
-/// The poller: sources, how to evaluate and where to build.
+/// A plan turned into a release's content.
 #[derive(Debug, Clone)]
-pub struct Poller {
-    /// `nix` for metadata and builds.
-    pub nix: Nix,
-    /// Evaluates the machine source (layered).
-    pub source: MachineSource,
-    /// Machine source flakeref.
-    pub machines: String,
-    /// Deployments source flakeref (adds `app:<name>` units).
-    pub deployments: Option<String>,
-    /// Remote builders by system.
-    pub builders: Builders,
+pub struct Composed {
+    /// The plan to record (failed machines keep their previous entry).
+    pub plan: Plan,
+    /// Every machine's desired state.
+    pub machines: IndexMap<String, MachineDesired>,
+    /// Machines that failed to evaluate: why.
+    pub eval_failures: IndexMap<String, String>,
+    /// Machines whose build failed: why.
+    pub build_failures: IndexMap<String, String>,
+    /// Machines whose builder is unavailable: they wait, the rest proceed.
+    pub waiting: IndexMap<String, String>,
 }
 
-impl Poller {
-    fn locked(&self, flakeref: &str) -> Result<String, Error> {
-        let meta = self
-            .nix
-            .flake_metadata(flakeref)
-            .map_err(|e| format!("nix flake metadata {flakeref}: {}", e.detail()))?;
-        Ok(meta.locked_ref().unwrap_or(flakeref).to_owned())
-    }
-
-    fn build(&self, system: &str, drv: &str) -> Result<String, String> {
-        let installable = format!("{drv}^out");
-        let outs = match self.builders.spec(system) {
-            Some(spec) => self.nix.build_with(&[&installable], &spec),
-            None => self.nix.build(&[&installable]),
+impl Composed {
+    /// Evaluation and build failures together (what regression gating
+    /// rechecks).
+    pub fn failures(&self) -> IndexMap<String, String> {
+        let mut all = self.eval_failures.clone();
+        for (m, e) in &self.build_failures {
+            all.insert(m.clone(), e.clone());
         }
-        .map_err(|e| e.detail())?;
-        let out = outs.into_iter().next().ok_or("nix build printed no path")?;
-        StorePath::new(out.as_str()).map_err(|e| e.to_string())?;
-        Ok(out)
+        all
     }
+}
 
-    /// Poll once: if a source's locked ref changed (or a waiting machine's
-    /// builder is back), create a release. Returns the new release id.
-    pub fn poll_once(&self, store: &mut Store) -> Result<Option<i64>, Error> {
-        let machines = self.locked(&self.machines)?;
-        let deployments = self
-            .deployments
-            .as_deref()
-            .map(|d| self.locked(d))
-            .transpose()?;
-        let key = source_key(&machines, deployments.as_deref());
-        let mut cache: IndexMap<String, bool> = IndexMap::new();
-        let mut reachable = |uri: &str| -> bool {
-            *cache
-                .entry(uri.to_owned())
-                .or_insert_with(|| self.nix.store_reachable(uri, BUILDER_PING))
+/// Build what changed between `prev` and `eval`, keeping the previous
+/// entry of every machine that failed (DESIGN.md §13.3–13.4). `build`
+/// takes the machine's system and a drvPath.
+pub fn compose(
+    prev: Option<&Latest>,
+    eval: SourceEval,
+    build: &mut dyn FnMut(&str, &str) -> Result<String, BuildError>,
+) -> Composed {
+    let (prev_plan, prev) = prev.map_or_else(
+        || (Plan::new(Sources::default()), IndexMap::new()),
+        |l| (l.plan.clone(), l.machines.clone()),
+    );
+    let affected = diff(&prev_plan, &eval.plan).affected_units();
+    let mut plan = eval.plan.clone();
+    let mut machines = prev.clone();
+    let mut build_failures = IndexMap::new();
+    let mut waiting = IndexMap::new();
+    let keep_old = |plan: &mut Plan, name: &str| {
+        match prev_plan.machines.get(name) {
+            Some(old) => plan.machines.insert(name.to_owned(), old.clone()),
+            None => plan.machines.shift_remove(name),
         };
-        if store.latest_source()?.as_deref() == Some(key.as_str()) {
-            let waiting = store.waiting()?;
-            let back = waiting
-                .values()
-                .any(|system| self.builders.get(system).is_none_or(&mut reachable));
-            if !back {
-                return Ok(None);
+    };
+    for (name, machine) in &eval.plan.machines {
+        let ids = affected.get(name).map_or(&[][..], Vec::as_slice);
+        let mut build = |drv: &str| build(&machine.system, drv);
+        match machine_desired(machine, ids, prev.get(name), &mut build) {
+            Ok(d) => {
+                machines.insert(name.clone(), d);
+            }
+            Err(BuildError::Failed(e)) => {
+                build_failures.insert(name.clone(), e);
+                keep_old(&mut plan, name);
+            }
+            Err(BuildError::Unavailable(e)) => {
+                waiting.insert(name.clone(), e);
+                keep_old(&mut plan, name);
             }
         }
-
-        let mut eval = self
-            .source
-            .evaluate(&machines)
-            .map_err(|e| format!("evaluating {machines}: {}", e.detail()))?;
-        if let Some(d) = &deployments {
-            let (locked, units) = Deployments::new(self.nix.clone())
-                .units(d)
-                .map_err(|e| format!("evaluating {d}: {}", e.detail()))?;
-            let unplaced = merge_apps(&mut eval.plan, locked, units);
-            eval.failures.extend(unplaced);
-        }
-        for (m, e) in &eval.failures {
-            store.event("eval", "controller", m, "failed", e)?;
-        }
-
-        let latest = store.latest()?;
-        let (prev_plan, prev) = latest.map_or_else(
-            || (Plan::new(Sources::default()), IndexMap::new()),
-            |l| (l.plan, l.machines),
-        );
-        let affected = diff(&prev_plan, &eval.plan).affected_units();
-        let waiting = waiting_for_builders(&eval.plan, &self.builders, &mut reachable);
-
-        let mut plan = eval.plan.clone();
-        let mut desired = prev.clone();
-        let keep_previous = |plan: &mut Plan, name: &str| {
-            match prev_plan.machines.get(name) {
-                Some(old) => plan.machines.insert(name.to_owned(), old.clone()),
-                None => plan.machines.shift_remove(name),
-            };
-        };
-        for (name, machine) in &eval.plan.machines {
-            if let Some(system) = waiting.get(name) {
-                let uri = self.builders.get(system).unwrap_or_default();
-                store.event(
-                    "build",
-                    "controller",
-                    name,
-                    "waiting",
-                    &format!("builder {uri} for {system} is unreachable"),
-                )?;
-                keep_previous(&mut plan, name);
-                continue;
-            }
-            let ids = affected.get(name).map_or(&[][..], Vec::as_slice);
-            let mut build = |drv: &str| self.build(&machine.system, drv);
-            match machine_desired(machine, ids, prev.get(name), &mut build) {
-                Ok(d) => {
-                    desired.insert(name.clone(), d);
-                }
-                Err(e) => {
-                    store.event("build", "controller", name, "failed", &e)?;
-                    // Keep its previous entry so a later release retries it.
-                    keep_previous(&mut plan, name);
-                }
-            }
-        }
-        // Machines that failed to evaluate keep their previous plan entry too.
-        for name in eval.failures.keys() {
-            if let Some(old) = prev_plan.machines.get(name) {
-                plan.machines.insert(name.clone(), old.clone());
-            }
-        }
-        store.set_waiting(&waiting)?;
-        let id = store.create_release("poll", "controller", Some(&key), &plan, &desired)?;
-        Ok(Some(id))
     }
+    for name in eval.failures.keys() {
+        if let Some(old) = prev_plan.machines.get(name) {
+            plan.machines.insert(name.clone(), old.clone());
+        }
+    }
+    Composed {
+        plan,
+        machines,
+        eval_failures: eval.failures,
+        build_failures,
+        waiting,
+    }
+}
+
+/// Audit a composition's failures and waiting machines.
+pub(crate) fn audit(store: &Store, actor: &str, composed: &Composed) -> Result<(), Error> {
+    for (m, e) in &composed.eval_failures {
+        store.event("eval", actor, m, "failed", e)?;
+    }
+    for (m, e) in &composed.build_failures {
+        store.event("build", actor, m, "failed", e)?;
+    }
+    for (m, e) in &composed.waiting {
+        store.event("build", actor, m, "waiting", e)?;
+    }
+    Ok(())
 }
 
 /// One entry of a manual release: `machine[:unit]=path`, `unit` defaulting
@@ -300,10 +197,10 @@ fn manual_unit(id: &str) -> Result<Unit, Error> {
 }
 
 /// A manual release of prebuilt closures (`(machine, unit, path)`), for
-/// bootstrap, recovery and tests: no evaluation. Each named unit replaces
-/// (or joins) that machine's desired units; everything else is carried
-/// forward. The paths must already be in the controller's store (the cache
-/// serves it).
+/// bootstrap, recovery and tests: no evaluation, and it is released at
+/// once. Each named unit replaces (or joins) that machine's desired units;
+/// everything else is carried forward. The paths must already be in the
+/// controller's store (the cache serves it).
 pub fn manual_release(
     store: &mut Store,
     entries: &[(String, String, String)],
@@ -329,7 +226,39 @@ pub fn manual_release(
         });
         entry.units.sort_by_key(|d| rank(&d.unit));
     }
-    store.create_release("manual", "cli", None, &plan, &machines)
+    store.create_release("manual", "cli", None, &plan, &machines, Gate::Immediate)
+}
+
+/// `jacquard rollback --release R` (DESIGN.md §14): a new release with
+/// release `R`'s plan and desired state, gated like any other release.
+pub fn rollback_release(store: &mut Store, id: i64, actor: &str) -> Result<i64, Error> {
+    let Some(old) = store.release(id)? else {
+        store.event(
+            "rollback",
+            actor,
+            &id.to_string(),
+            "refused",
+            "no such release",
+        )?;
+        return Err(format!("no release {id}").into());
+    };
+    let source = old.plan.sources.machines.clone();
+    let new = store.create_release(
+        "rollback",
+        actor,
+        source.as_deref(),
+        &old.plan,
+        &old.machines,
+        Gate::Policy,
+    )?;
+    store.event(
+        "rollback",
+        actor,
+        &new.to_string(),
+        "ok",
+        &format!("release {new} restores release {id}"),
+    )?;
+    Ok(new)
 }
 
 #[cfg(test)]
@@ -342,7 +271,8 @@ mod tests {
             "platform": "nixos", "system": "x86_64-linux", "address": "box",
             "units": [
                 { "id": "system", "kind": "nixos", "drvPath": drv, "layered": true },
-                { "id": "home", "kind": "home-manager", "embedded": true }
+                { "id": "home", "kind": "home-manager", "embedded": true },
+                { "id": "app:hello", "kind": "app", "runtime": "native", "drvPath": "/nix/store/h.drv" }
             ]
         }))
         .unwrap()
@@ -357,7 +287,12 @@ mod tests {
         };
         // Nothing before: build.
         let d = machine_desired(&machine("/nix/store/s1.drv"), &[], None, &mut build).unwrap();
-        assert_eq!(d.units.len(), 1, "embedded units are not delivered");
+        let ids: Vec<&str> = d.units.iter().map(|u| u.unit.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["system", "app:hello"],
+            "embedded units are not delivered"
+        );
         assert_eq!(d.units[0].path, "/nix/store/s1-out");
         // Unaffected: reuse.
         let prev = desired("/nix/store/old");
@@ -373,15 +308,74 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d.units[0].path, "/nix/store/s2-out");
-        assert_eq!(built, ["/nix/store/s1.drv", "/nix/store/s2.drv"]);
+        assert_eq!(
+            built,
+            [
+                "/nix/store/s1.drv",
+                "/nix/store/h.drv",
+                "/nix/store/h.drv",
+                "/nix/store/s2.drv",
+                "/nix/store/h.drv"
+            ]
+        );
         let err = machine_desired(&machine("/nix/store/s3.drv"), &[], None, &mut |_| {
-            Err("boom".into())
+            Err(BuildError::Failed("boom".into()))
         })
         .unwrap_err();
-        assert!(
-            err.contains("building system") && err.contains("boom"),
-            "{err}"
+        match err {
+            BuildError::Failed(e) => {
+                assert!(e.contains("building system") && e.contains("boom"), "{e}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn compose_keeps_failed_and_waiting_machines() {
+        let plan = |a: &str, b: &str, c: &str| {
+            let mut p = Plan::new(Sources::default());
+            for (name, drv) in [("a", a), ("b", b), ("c", c)] {
+                p.machines.insert(name.into(), machine(drv));
+            }
+            p
+        };
+        let prev = Latest {
+            id: 1,
+            plan: plan(
+                "/nix/store/a1.drv",
+                "/nix/store/b1.drv",
+                "/nix/store/c1.drv",
+            ),
+            machines: ["a", "b", "c"]
+                .into_iter()
+                .map(|m| (m.to_owned(), desired(&format!("/nix/store/{m}1"))))
+                .collect(),
+        };
+        let mut eval_plan = plan(
+            "/nix/store/a2.drv",
+            "/nix/store/b2.drv",
+            "/nix/store/c2.drv",
         );
+        eval_plan.machines.shift_remove("c");
+        let mut failures = IndexMap::new();
+        failures.insert("c".to_owned(), "eval error".to_owned());
+        let eval = SourceEval {
+            plan: eval_plan,
+            failures,
+        };
+        let composed = compose(Some(&prev), eval, &mut |_, drv| match drv {
+            "/nix/store/a2.drv" => Ok("/nix/store/a2".into()),
+            "/nix/store/b2.drv" => Err(BuildError::Unavailable("no aarch64 builder".into())),
+            _ => Ok("/nix/store/h".into()),
+        });
+        assert_eq!(composed.machines["a"].units[0].path, "/nix/store/a2");
+        // b waits for its builder, c failed to evaluate: both keep their entry.
+        assert_eq!(composed.machines["b"], prev.machines["b"]);
+        assert_eq!(composed.machines["c"], prev.machines["c"]);
+        assert_eq!(composed.plan.machines["b"], prev.plan.machines["b"]);
+        assert_eq!(composed.plan.machines["c"], prev.plan.machines["c"]);
+        assert!(composed.waiting["b"].contains("no aarch64 builder"));
+        assert_eq!(composed.failures().keys().collect::<Vec<_>>(), ["c"]);
     }
 
     #[test]
@@ -401,45 +395,23 @@ mod tests {
     }
 
     #[test]
-    fn builders_and_waiting_machines() {
-        let b = Builders::parse(&[
-            "aarch64-linux=ssh-ng://kraken",
-            "aarch64-darwin=ssh-ng://mac",
-        ])
-        .unwrap();
-        assert_eq!(b.get("aarch64-linux"), Some("ssh-ng://kraken"));
-        assert_eq!(
-            b.spec("aarch64-darwin").as_deref(),
-            Some("ssh-ng://mac aarch64-darwin")
-        );
-        assert_eq!(b.spec("x86_64-linux"), None);
-        for bad in ["x", "=u", "s=", "s=a b"] {
-            assert!(Builders::parse(&[bad]).is_err(), "{bad}");
-        }
-        let plan = Plan::from_json(
-            r#"{ "schema": 2, "machines": {
-                 "pi": { "platform": "nixos", "system": "aarch64-linux", "address": "pi" },
-                 "pi2": { "platform": "nixos", "system": "aarch64-linux", "address": "pi2" },
-                 "box": { "platform": "nixos", "system": "x86_64-linux", "address": "box" },
-                 "mac": { "platform": "darwin", "system": "aarch64-darwin", "address": "mac" } } }"#,
-        )
-        .unwrap();
-        let mut asked = Vec::new();
-        let waiting = waiting_for_builders(&plan, &b, &mut |uri| {
-            asked.push(uri.to_owned());
-            uri != "ssh-ng://kraken"
+    fn compose_builds_with_the_machine_system() {
+        let mut p = Plan::new(Sources::default());
+        let mut pi = machine("/nix/store/p.drv");
+        pi.system = "aarch64-linux".into();
+        p.machines.insert("pi".into(), pi);
+        p.machines.insert("box".into(), machine("/nix/store/b.drv"));
+        let eval = SourceEval {
+            plan: p,
+            failures: IndexMap::new(),
+        };
+        let mut seen = Vec::new();
+        compose(None, eval, &mut |system, drv| {
+            seen.push((system.to_owned(), drv.to_owned()));
+            Ok(drv.replace(".drv", ""))
         });
-        // The kraken-built machines wait; the rest proceed; one ping each.
-        assert_eq!(
-            waiting.into_iter().collect::<Vec<_>>(),
-            [
-                ("pi".to_owned(), "aarch64-linux".to_owned()),
-                ("pi2".to_owned(), "aarch64-linux".to_owned())
-            ]
-        );
-        assert_eq!(asked, ["ssh-ng://kraken", "ssh-ng://mac"]);
-        assert_eq!(source_key("m", Some("d")), "m + d");
-        assert_eq!(source_key("m", None), "m");
+        assert!(seen.contains(&("aarch64-linux".into(), "/nix/store/p.drv".into())));
+        assert!(seen.contains(&("x86_64-linux".into(), "/nix/store/b.drv".into())));
     }
 
     #[test]
@@ -471,5 +443,31 @@ mod tests {
         assert!(parse_manual("a").is_err());
         assert!(parse_manual(":x=/nix/store/a").is_err());
         assert_eq!(e("a:agent=/nix/store/j").1, "agent");
+    }
+
+    #[test]
+    fn release_rollback_marks_an_older_release_desired() {
+        let mut s = Store::open(&temp_db("rollback-release")).unwrap();
+        let e = |x: &str| parse_manual(x).unwrap();
+        let r1 = manual_release(&mut s, &[e("a=/nix/store/a1")]).unwrap();
+        manual_release(&mut s, &[e("a=/nix/store/a2")]).unwrap();
+        let r3 = rollback_release(&mut s, r1, "cli").unwrap();
+        let d = s.desired("a", None).unwrap().unwrap();
+        assert_eq!(
+            (d.release, d.desired.units[0].path.as_str()),
+            (r3, "/nix/store/a1")
+        );
+        assert!(rollback_release(&mut s, 99, "cli").is_err());
+        let events = s.status().unwrap().events;
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == "rollback" && e.outcome == "ok")
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == "rollback" && e.outcome == "refused")
+        );
     }
 }

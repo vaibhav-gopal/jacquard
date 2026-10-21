@@ -30,12 +30,6 @@ in
       example = "github:vaibhav-gopal/dotfiles?dir=nix";
       description = "Machine source flake to poll. Unset: manual releases only.";
     };
-    deployments = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "github:vaibhav-gopal/vg-deployments";
-      description = "Deployments source flake to poll too: its app units join each release. Needs `machines`.";
-    };
     builders = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -56,7 +50,56 @@ in
     pollInterval = lib.mkOption {
       type = lib.types.ints.positive;
       default = 60;
-      description = "Seconds between polls of the machine source.";
+      description = "Seconds between polls (sources, watched inputs, schedules).";
+    };
+    deployments = {
+      url = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "git@github.com:vaibhav-gopal/vg-deployments.git";
+        description = ''
+          The deployments repo (git URL). The controller clones it, releases
+          its apps, and bumps its inputs (committing only `flake.lock`).
+        '';
+      };
+      branch = lib.mkOption {
+        type = lib.types.str;
+        default = "main";
+        description = "The branch releases come from.";
+      };
+      deployKeyFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "SSH deploy key with write access to the deployments repo only (a string path, kept out of the store).";
+      };
+    };
+    watch = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "alfred:checks"
+        "hello"
+      ];
+      description = ''
+        Deployments-repo inputs to bump when their upstream moves
+        (`INPUT`, or `INPUT:checks` to wait for GitHub checks).
+      '';
+    };
+    schedule = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        nixpkgs = "1w";
+      };
+      description = ''
+        Inputs bumped on a timer (`EVERY[:auto|approve]`); their releases
+        wait for approval unless `:auto`.
+      '';
+    };
+    githubHeadersFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Request headers for the GitHub checks gate (e.g. a read-only token).";
     };
     address = lib.mkOption {
       type = lib.types.str;
@@ -117,8 +160,10 @@ in
       path = [
         config.nix.package
         pkgs.git
-        # ssh-ng:// builders.
+        # ssh-ng:// builders and the deployments repo's deploy key.
         pkgs.openssh
+        # The GitHub checks gate.
+        pkgs.curl
       ];
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
@@ -136,10 +181,6 @@ in
             "--machines"
             cfg.machines
           ]
-          ++ lib.optionals (cfg.deployments != null) [
-            "--deployments"
-            cfg.deployments
-          ]
           ++ lib.concatMap (s: [
             "--builder"
             "${s}=${cfg.builders.${s}}"
@@ -152,6 +193,28 @@ in
             "--allow"
             "${m}=${cfg.allow.${m}}"
           ]) (lib.attrNames cfg.allow)
+          ++ lib.optionals (cfg.deployments.url != null) [
+            "--deployments"
+            cfg.deployments.url
+            "--deployments-branch"
+            cfg.deployments.branch
+          ]
+          ++ lib.optionals (cfg.deployments.deployKeyFile != null) [
+            "--deploy-key"
+            cfg.deployments.deployKeyFile
+          ]
+          ++ lib.concatMap (w: [
+            "--watch"
+            w
+          ]) cfg.watch
+          ++ lib.concatMap (i: [
+            "--schedule"
+            "${i}=${cfg.schedule.${i}}"
+          ]) (lib.attrNames cfg.schedule)
+          ++ lib.optionals (cfg.githubHeadersFile != null) [
+            "--github-headers"
+            cfg.githubHeadersFile
+          ]
         );
         StateDirectory = "jacquard";
         Restart = "always";

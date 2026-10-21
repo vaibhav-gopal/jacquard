@@ -6,14 +6,19 @@
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use jacquard_api::{PREFIX, Report};
+use jacquard_api::{
+    ApproveRequest, ApproveResponse, PREFIX, Report, RollbackRequest, RollbackResponse,
+};
 use tiny_http::{Header, Method, Request, Response};
 
 use crate::identity::Identify;
+use crate::pipeline::{Change, Outcome, Pipeline};
+use crate::release::rollback_release;
+use crate::rollout::Gate;
 use crate::store::Store;
 use crate::{Error, log};
 
@@ -32,6 +37,15 @@ pub struct Context {
     pub identity: Box<dyn Identify>,
     /// Longest long-poll.
     pub max_wait: Duration,
+    /// The pipeline, for `rollback --input` (shared with the poller; one
+    /// change at a time).
+    pub pipeline: Option<Arc<Mutex<Pipeline>>>,
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<Result<T, Reply>, Error> {
+    let mut body = String::new();
+    req.as_reader().take(MAX_BODY).read_to_string(&mut body)?;
+    Ok(serde_json::from_str(&body).map_err(|e| error(400, &format!("bad request: {e}"))))
 }
 
 /// A response: status and JSON body (none for 204).
@@ -156,12 +170,73 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
                 thread::sleep(POLL_STEP);
             }
         }
-        (Method::Post, ["report"]) => {
-            let mut body = String::new();
-            req.as_reader().take(MAX_BODY).read_to_string(&mut body)?;
-            let report: Report = match serde_json::from_str(&body) {
+        // Privileged actions: loopback only until people have tailnet
+        // identities (DESIGN.md §15); denials are audited.
+        (Method::Post, ["approve" | "rollback"]) if !peer.ip().is_loopback() => {
+            store.event(
+                "denied",
+                &format!("{peer}"),
+                path,
+                "denied",
+                "loopback only",
+            )?;
+            Ok(error(
+                403,
+                &format!("{path} is only allowed from the controller itself"),
+            ))
+        }
+        (Method::Post, ["approve"]) => {
+            let r: ApproveRequest = match read_json(req)? {
                 Ok(r) => r,
-                Err(e) => return Ok(error(400, &format!("bad report: {e}"))),
+                Err(reply) => return Ok(reply),
+            };
+            match store.approve(r.release, &r.machines, "cli") {
+                Ok(approved) => json(&ApproveResponse { approved }),
+                Err(e) => Ok(error(409, &e.to_string())),
+            }
+        }
+        (Method::Post, ["rollback"]) => {
+            let r: RollbackRequest = match read_json(req)? {
+                Ok(r) => r,
+                Err(reply) => return Ok(reply),
+            };
+            let mut store = Store::open(&ctx.db)?;
+            let (outcome, release, detail) = match (r.input, r.release) {
+                (Some(input), None) => {
+                    let Some(p) = &ctx.pipeline else {
+                        return Ok(error(409, "no deployments repo is configured"));
+                    };
+                    let p = p.lock().unwrap_or_else(PoisonError::into_inner);
+                    let o = p.change_input(
+                        &mut store,
+                        &input,
+                        Change::Rollback,
+                        "rollback",
+                        "cli",
+                        Gate::Policy,
+                    )?;
+                    let id = match o {
+                        Outcome::Released(id) => Some(id),
+                        _ => None,
+                    };
+                    (o.word().to_owned(), id, o.detail())
+                }
+                (None, Some(id)) => match rollback_release(&mut store, id, "cli") {
+                    Ok(new) => ("released".to_owned(), Some(new), String::new()),
+                    Err(e) => return Ok(error(409, &e.to_string())),
+                },
+                _ => return Ok(error(400, "give exactly one of input and release")),
+            };
+            json(&RollbackResponse {
+                outcome,
+                release,
+                detail,
+            })
+        }
+        (Method::Post, ["report"]) => {
+            let report: Report = match read_json(req)? {
+                Ok(r) => r,
+                Err(reply) => return Ok(reply),
             };
             if let Some(r) = deny(Some(&report.machine))? {
                 return Ok(r);

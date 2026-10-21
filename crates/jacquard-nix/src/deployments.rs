@@ -42,6 +42,12 @@ impl Deployments {
         self.nix.eval_json(&self.eval(flakeref, "endpoints"))
     }
 
+    /// The repo's `jacquard.toml` (machine-source overrides: address,
+    /// exclude, policy; DESIGN.md §11.1), or `{}`.
+    pub fn overrides(&self, flakeref: &str) -> Result<serde_json::Value, NixError> {
+        self.nix.eval_json(&self.eval(flakeref, "overrides"))
+    }
+
     /// Everything `mkDeployments` finds wrong (empty = deployable).
     pub fn errors(&self, flakeref: &str) -> Result<Vec<String>, NixError> {
         self.nix.eval_json(&self.eval(flakeref, "errors"))

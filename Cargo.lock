@@ -260,6 +260,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml_edit",
+ "ureq",
 ]
 
 [[package]]
@@ -304,6 +305,7 @@ dependencies = [
  "indexmap",
  "jacquard-activate",
  "jacquard-api",
+ "jacquard-git",
  "jacquard-nix",
  "jacquard-plan",
  "jacquard-tailscale",
@@ -561,9 +563,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.4+spec-1.1.0"
+version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bed810ee007d8e7f9cf20b4774e7198142fa27186e0f805871da7f3c39eaf333"
+checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow 1.0.4",
 ]

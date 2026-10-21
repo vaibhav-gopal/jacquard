@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Fixture repositories for other crates' tests.
+testing = []
+
 [dependencies]
 jacquard-nix.workspace = true
 thiserror.workspace = true
