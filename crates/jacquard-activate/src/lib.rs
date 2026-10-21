@@ -18,7 +18,7 @@ pub mod quote;
 use std::fmt;
 use std::time::Duration;
 
-use jacquard_plan::{Runtime, Unit, UnitSpec};
+use jacquard_plan::{Unit, UnitSpec};
 
 pub use agent::AgentUnit;
 pub use app::App;
@@ -152,10 +152,10 @@ pub fn activator_for<'a>(
         UnitSpec::HomeManager {
             embedded: false, ..
         } => Box::new(HomeManager::new(exec, timeout)),
-        UnitSpec::App {
-            runtime: Runtime::Native,
-            ..
-        } => Box::new(App::new(exec, timeout)),
+        // Every runtime renders to the same app unit (systemd units, an
+        // engine invocation for containers); placement keeps containers
+        // off macOS.
+        UnitSpec::App { .. } => Box::new(App::new(exec, timeout)),
         UnitSpec::Agent {} => Box::new(AgentUnit::new(exec, timeout)),
         other => return Err(ActivateError::Unsupported(other.kind())),
     })
@@ -285,14 +285,10 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(matches!(
-            activator_for(
-                &unit(r#"{"id":"app:a","kind":"app","runtime":"container"}"#),
-                &exec,
-                t
-            ),
-            Err(ActivateError::Unsupported("app"))
-        ));
+        for runtime in ["container", "image", "compose"] {
+            let u = format!(r#"{{"id":"app:a","kind":"app","runtime":"{runtime}"}}"#);
+            assert!(activator_for(&unit(&u), &exec, t).is_ok(), "{runtime}");
+        }
         assert!(activator_for(&unit(r#"{"id":"agent","kind":"agent"}"#), &exec, t).is_ok());
     }
 }

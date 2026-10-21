@@ -17,7 +17,7 @@ mod nix;
 pub mod ports;
 pub mod process;
 
-pub use deployments::{Deployments, merge_apps};
+pub use deployments::{Deployments, GeneratedSecret, merge_apps};
 pub use lock::{FlakeLock, InputRef, LOCK_VERSION, LockError, Node, SpliceReport, Upstream};
 pub use machine_source::{MachineSource, SourceEval};
 pub use nix::{DEFAULT_TIMEOUT, Eval, FlakeMetadata, Nix, NixError};

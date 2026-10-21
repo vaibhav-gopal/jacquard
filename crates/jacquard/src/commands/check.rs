@@ -4,16 +4,19 @@
 //!
 //! `--fix-lock` first brings the deployments repo's `jacquard.lock` in
 //! line with its endpoints (new endpoints get the lowest free port;
-//! existing ones never change).
+//! existing ones never change), then generates the secrets the repo asks
+//! for (built-in Postgres passwords, DESIGN.md §9): random, encrypted with
+//! `age` to the machine's host key, the plaintext only ever on a pipe.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use jacquard_nix::process::Command;
-use jacquard_nix::{Deployments, Eval, Nix, PortLock};
+use jacquard_nix::process::{Command, RunError};
+use jacquard_nix::{Deployments, Eval, GeneratedSecret, Nix, PortLock};
 use serde::Deserialize;
 
 use super::Result;
@@ -89,6 +92,7 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
 
     if args.fix_lock {
         fix_lock(&nix, &dir, &flakeref)?;
+        generate_secrets(&nix, &dir, &flakeref)?;
     }
 
     let report: Report = nix
@@ -167,9 +171,146 @@ fn fix_lock(nix: &Nix, dir: &Path, flakeref: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write every secret the deployments repo asks Jacquard to generate.
+fn generate_secrets(nix: &Nix, dir: &Path, flakeref: &str) -> Result<()> {
+    let wanted = Deployments::new(nix.clone())
+        .generate(flakeref)
+        .map_err(|e| {
+            format!(
+                "listing secrets to generate in {}: {}",
+                dir.display(),
+                e.detail()
+            )
+        })?;
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let age = age_program(nix, flakeref)?;
+    for s in &wanted {
+        let file = secret_path(dir, s)?;
+        if file.exists() {
+            continue;
+        }
+        let password = random_password()?;
+        let cmd = age_encrypt(&age, &s.recipients, &file)?.stdin_bytes(password);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        cmd.run_checked()
+            .map_err(|e| format!("encrypting {}: {e}", s.file))?;
+        println!(
+            "secret: + {} (generated; `git add` it so Nix sees it)",
+            s.file
+        );
+    }
+    Ok(())
+}
+
+/// `dir/<file>`, refusing anything outside `secrets/` (the list comes
+/// from evaluating the repo).
+fn secret_path(dir: &Path, s: &GeneratedSecret) -> Result<PathBuf> {
+    let rel = Path::new(&s.file);
+    let ok = rel.starts_with("secrets")
+        && rel.extension().is_some_and(|e| e == "age")
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if ok {
+        Ok(dir.join(rel))
+    } else {
+        Err(format!("refusing to generate {:?}: not secrets/<name>.age", s.file).into())
+    }
+}
+
+/// `age -r … -o file`, reading the plaintext from stdin.
+fn age_encrypt(age: &str, recipients: &[String], file: &Path) -> Result<Command> {
+    if recipients.is_empty() {
+        return Err(format!(
+            "{}: the machine has no hostKey in machines.toml to encrypt to (enroll it first)",
+            file.display()
+        )
+        .into());
+    }
+    let mut cmd = Command::new(age).timeout(Duration::from_secs(60));
+    for r in recipients {
+        cmd = cmd.args(["-r", r]);
+    }
+    Ok(cmd.arg("-o").arg(file))
+}
+
+/// `age` from `PATH`, else built from the deployments repo's own nixpkgs.
+fn age_program(nix: &Nix, flakeref: &str) -> Result<String> {
+    match Command::new("age")
+        .arg("--version")
+        .timeout(Duration::from_secs(30))
+        .run()
+    {
+        Ok(_) => Ok("age".into()),
+        Err(RunError::NotFound { .. }) => {
+            let out = nix
+                .build_from_inputs(flakeref, "nixpkgs#age")
+                .map_err(|e| format!("building age: {}", e.detail()))?;
+            let path = out.first().ok_or("building age printed no path")?;
+            Ok(format!("{path}/bin/age"))
+        }
+        Err(e) => Err(e.to_string().into()),
+    }
+}
+
+/// 32 random bytes from the OS as 64 hex digits (`jacquard check` runs on
+/// Linux and macOS only).
+fn random_password() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_secrets_stay_in_secrets() {
+        let s = |file: &str| GeneratedSecret {
+            file: file.into(),
+            recipients: vec!["ssh-ed25519 AAAA".into()],
+        };
+        let dir = Path::new("/repo");
+        assert_eq!(
+            secret_path(dir, &s("secrets/notes-db.age")).unwrap(),
+            dir.join("secrets/notes-db.age")
+        );
+        for bad in [
+            "secrets/../x.age",
+            "/etc/x.age",
+            "other/x.age",
+            "secrets/x.txt",
+        ] {
+            assert!(secret_path(dir, &s(bad)).is_err(), "{bad}");
+        }
+        let cmd = age_encrypt("age", &s("x").recipients, Path::new("/repo/secrets/a.age")).unwrap();
+        let argv: Vec<String> = cmd
+            .get_args()
+            .iter()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        assert_eq!(
+            argv,
+            ["-r", "ssh-ed25519 AAAA", "-o", "/repo/secrets/a.age"]
+        );
+        assert!(age_encrypt("age", &[], Path::new("/x")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passwords_are_random_hex() {
+        let (a, b) = (random_password().unwrap(), random_password().unwrap());
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn renders_errors_and_fails() {

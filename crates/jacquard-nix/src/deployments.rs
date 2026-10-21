@@ -5,8 +5,20 @@
 
 use indexmap::IndexMap;
 use jacquard_plan::{Plan, Unit};
+use serde::Deserialize;
 
 use crate::nix::{Eval, Nix, NixError};
+
+/// A secret `jacquard check --fix-lock` generates (a built-in Postgres
+/// role's password): the file to write and whom to encrypt it to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GeneratedSecret {
+    /// Path in the deployments repo (`secrets/<name>.age`).
+    pub file: String,
+    /// age recipients (the machine's host key); empty if `machines.toml`
+    /// has none yet.
+    pub recipients: Vec<String>,
+}
 
 const EXPR: &str = include_str!("deployments.nix");
 
@@ -40,6 +52,11 @@ impl Deployments {
     /// machine → endpoint keys needing ports (independent of the lock).
     pub fn endpoints(&self, flakeref: &str) -> Result<IndexMap<String, Vec<String>>, NixError> {
         self.nix.eval_json(&self.eval(flakeref, "endpoints"))
+    }
+
+    /// Secrets that don't exist yet and Jacquard generates.
+    pub fn generate(&self, flakeref: &str) -> Result<Vec<GeneratedSecret>, NixError> {
+        self.nix.eval_json(&self.eval(flakeref, "generate"))
     }
 
     /// The repo's `jacquard.toml` (machine-source overrides: address,

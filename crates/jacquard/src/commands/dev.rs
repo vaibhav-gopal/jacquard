@@ -5,6 +5,11 @@
 //! Then it builds what the processes need, starts them in `after` order,
 //! prints each route's URL and waits. When one process exits, the rest are
 //! stopped. Linux and macOS only.
+//!
+//! `--container` (Linux): each process runs in its container image under
+//! the `podman` on `PATH`; the renderer says how to load the image
+//! (`load`, run before starting) and remove the container (`cleanup`, run
+//! before starting and after stopping).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,6 +43,11 @@ pub(crate) struct DevArgs {
     #[arg(long = "with", value_name = "NEED=URL")]
     pub(crate) with: Vec<String>,
 
+    /// Run each process in its container image under podman (Linux),
+    /// as the `container` runtime would.
+    #[arg(long)]
+    pub(crate) container: bool,
+
     /// Jacquard flake providing the Nix library [default: the one this
     /// binary was built from].
     #[arg(long, env = "JACQUARD_FLAKE", value_name = "FLAKEREF")]
@@ -63,6 +73,23 @@ struct Process {
     env: BTreeMap<String, String>,
     schedule: Option<String>,
     build: Vec<String>,
+    /// `--container`: loads the image into the engine.
+    #[serde(default)]
+    load: Option<Vec<String>>,
+    /// `--container`: removes the container.
+    #[serde(default)]
+    cleanup: Option<Vec<String>>,
+}
+
+/// Run a renderer-given argv (the image loader, `podman rm`) to the end.
+fn run_argv(argv: &[String], what: &str) -> Result<()> {
+    let (program, args) = argv.split_first().ok_or("empty argv")?;
+    jacquard_nix::process::Command::new(program)
+        .args(args)
+        .timeout(Duration::from_secs(600))
+        .run_checked()
+        .map_err(|e| format!("{what}: {e}"))?;
+    Ok(())
 }
 
 /// `name=url` pairs.
@@ -93,6 +120,12 @@ fn free_ports(endpoints: &[String]) -> Result<IndexMap<String, u16>> {
 pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     if cfg!(windows) {
         return Err("`jacquard dev` runs on Linux and macOS (use WSL on Windows).".into());
+    }
+    if args.container && !cfg!(target_os = "linux") {
+        return Err(
+            "`jacquard dev --container` runs on Linux (containers aren't available on macOS)."
+                .into(),
+        );
     }
     let lib_flake = args
         .jacquard_flake
@@ -149,6 +182,7 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
         "stateDir": state.display().to_string(),
         "secretsDir": secrets.display().to_string(),
         "bindings": bindings(&args.with)?,
+        "container": args.container,
     });
     let rendered: Rendered = nix
         .eval_json(&eval("render", &app).env("JACQUARD_EVAL_ARGS", json.to_string()))
@@ -163,6 +197,8 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     nix.build(&refs).map_err(detail)?;
 
     let mut children = Vec::new();
+    let mut cleanups = Vec::new();
+    let mut started = Ok(());
     for p in &rendered.processes {
         if let Some(s) = &p.schedule {
             println!(
@@ -171,12 +207,41 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
             );
             continue;
         }
-        children.push((p.name.clone(), spawn(p, &state)?));
+        if let Some(c) = &p.cleanup {
+            // A container left from an earlier run would block the name.
+            let _ = run_argv(c, "removing the old container");
+            cleanups.push(c.clone());
+        }
+        let ready = match &p.load {
+            Some(l) => run_argv(l, &format!("loading {}'s image", p.name)),
+            None => Ok(()),
+        };
+        match ready.and_then(|()| spawn(p, &state)) {
+            Ok(child) => children.push((p.name.clone(), child)),
+            Err(e) => {
+                started = Err(e);
+                break;
+            }
+        }
     }
-    for (route, url) in &rendered.routes {
-        println!("{app}.{route}: {url}");
+    let result = started.and_then(|()| {
+        for (route, url) in &rendered.routes {
+            println!("{app}.{route}: {url}");
+        }
+        wait(&mut children)
+    });
+    stop(&mut children);
+    for c in &cleanups {
+        let _ = run_argv(c, "removing the container");
     }
-    wait(children)
+    result
+}
+
+fn stop(children: &mut [(String, Child)]) {
+    for (_, c) in children {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
 }
 
 fn spawn(p: &Process, cwd: &Path) -> Result<Child> {
@@ -189,25 +254,21 @@ fn spawn(p: &Process, cwd: &Path) -> Result<Child> {
         .map_err(|e| format!("starting {}: {e}", p.name))?)
 }
 
-/// Wait for the first process to exit, then stop the rest.
-fn wait(mut children: Vec<(String, Child)>) -> Result<ExitCode> {
+/// Wait for the first process to exit; the caller stops the rest.
+fn wait(children: &mut [(String, Child)]) -> Result<ExitCode> {
     if children.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
     loop {
         let mut exited = None;
-        for (name, c) in &mut children {
+        for (name, c) in children.iter_mut() {
             if let Some(status) = c.try_wait()? {
                 exited = Some((name.clone(), status));
                 break;
             }
         }
         if let Some((name, status)) = exited {
-            for (_, c) in &mut children {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-            eprintln!("{name} exited ({status}); stopped the others");
+            eprintln!("{name} exited ({status}); stopping the others");
             return Ok(if status.success() {
                 ExitCode::SUCCESS
             } else {
@@ -234,6 +295,28 @@ mod tests {
     fn free_ports_are_distinct() {
         let p = free_ports(&["a.x".into(), "b.y".into()]).unwrap();
         assert_ne!(p["a.x"], p["b.y"]);
+    }
+
+    #[test]
+    fn container_processes_carry_load_and_cleanup() {
+        let p: Process = serde_json::from_value(serde_json::json!({
+            "name": "web", "argv": ["podman", "run", "x"], "env": {}, "schedule": null,
+            "build": [], "load": ["/nix/store/l-load"], "cleanup": ["podman", "rm", "--force", "x"]
+        }))
+        .unwrap();
+        assert_eq!(
+            p.load.as_deref(),
+            Some(&["/nix/store/l-load".to_owned()][..])
+        );
+        assert_eq!(p.cleanup.unwrap()[1], "rm");
+        // Native processes have neither (null or absent).
+        let n: Process = serde_json::from_value(serde_json::json!({
+            "name": "web", "argv": ["/bin/web"], "env": {}, "schedule": null,
+            "build": [], "load": null
+        }))
+        .unwrap();
+        assert!(n.load.is_none() && n.cleanup.is_none());
+        assert!(run_argv(&[], "x").is_err());
     }
 
     #[test]

@@ -518,6 +518,48 @@ start.
   deployments source too (§13.7). launchd output is pure-eval tested only
   (no `after` ordering, no darwin app activation).
 
+### 10.5 As built (M5)
+- **Runtimes** (`nix/renderers/container.nix`, `compose.nix`, used by the
+  systemd renderer): `container` streams a layered image from the
+  package's closure (`dockerTools.streamLayeredImage`) with the command
+  and env baked in; `image` fetches the pinned image by digest
+  (`dockerTools.pullImage`), so it is a store path like any other;
+  `compose` runs `<engine> compose` with project `<app>`, a generated
+  `compose.env` (secret values read at start, never in the store) and two
+  override files (every service's `ports` reset, then the declared
+  `listen` ports published on 127.0.0.1); networks are never read or
+  written. Containers run with every capability dropped, no new
+  privileges, a read-only root (Nix images), the state directory at the
+  same path and secrets under `/run/secrets`. The engine is
+  `placement.toml [containers] engine`, `podman` (default) or `docker`
+  (§22.3), from the target's nixpkgs.
+- Every runtime renders the same app unit (systemd units plus
+  `meta.json`), so the app activator runs them all. Not yet: the layer
+  doesn't configure the engine on the host (`/etc/containers`), and no VM
+  test runs a container; the renderers are covered by `nix eval` tests
+  (`nix/tests/apps.nix`).
+- **Postgres**: one built-in `jacquard-postgres` app unit per Linux
+  machine that has a `postgres` need, with one role and database per app
+  (one `postgres` need per app); the key `jacquard-postgres` is reserved.
+  Its port is in `jacquard.lock` like any endpoint. `jacquard check
+  --fix-lock` generates each role's password (32 random bytes as hex),
+  encrypted with `age` to the machine's host key into
+  `secrets/<app>-<need>.age` (or the secret the need is bound to) when it
+  doesn't exist yet (`age` from `PATH`, else built from the
+  deployments repo's nixpkgs with `--inputs-from`); the plaintext only
+  ever passes through a pipe. A compose app can't use Postgres or
+  same-machine apps (they're on the host's loopback).
+- **Devices**: a `device` need must be in the machine's `machines.toml`
+  `capabilities`; containers get `/dev/kvm` or `/dev/dri`.
+- **Backups**: `placement.toml [backup] repository` (restic) and
+  `password` (a secret stem, default `backup-password`); each app with
+  `state.backup` gets a `jacquard-app-<app>-backup.{service,timer}` that
+  runs restic as root over its state directory. Linux only.
+- **`jacquard dev --container`** (Linux): each process runs in its image
+  under the `podman` on `PATH`; the image is loaded first, and a stale
+  container is removed before starting and after stopping. Postgres needs
+  aren't supported by `jacquard dev` yet.
+
 ## 11. The plan (deploy IR)
 
 Evaluated with `nix eval --json` (drvPaths only, no builds) and combined

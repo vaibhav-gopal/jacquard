@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -17,6 +17,17 @@ use wait_timeout::ChildExt;
 /// child (a grandchild may still hold them open).
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// Bytes for a child's stdin. They may be secret, so `Debug` shows only
+/// their length.
+#[derive(Clone)]
+struct Input(Vec<u8>);
+
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
 /// A command line: a program and its arguments, passed to the OS as-is.
 #[derive(Debug, Clone)]
 pub struct Command {
@@ -25,6 +36,7 @@ pub struct Command {
     env: Vec<(OsString, OsString)>,
     cwd: Option<PathBuf>,
     timeout: Option<Duration>,
+    input: Option<Input>,
 }
 
 impl Command {
@@ -36,7 +48,15 @@ impl Command {
             env: Vec::new(),
             cwd: None,
             timeout: None,
+            input: None,
         }
+    }
+
+    /// Feed these bytes to the child's stdin (otherwise it reads nothing),
+    /// e.g. a secret that must never be an argument or a file.
+    pub fn stdin_bytes(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.input = Some(Input(bytes.into()));
+        self
     }
 
     /// Append one argument.
@@ -95,7 +115,11 @@ impl Command {
     pub fn run(&self) -> Result<Output, RunError> {
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(&self.args)
-            .stdin(Stdio::null())
+            .stdin(if self.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in &self.env {
@@ -119,6 +143,13 @@ impl Command {
 
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
+        // Written on a thread (a child may not read until it has written),
+        // and closed after, so the child sees end of input.
+        if let (Some(mut pipe), Some(Input(bytes))) = (child.stdin.take(), self.input.clone()) {
+            thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            });
+        }
 
         let io_err = |source| RunError::Io {
             command: self.to_string(),
@@ -335,6 +366,21 @@ mod tests {
             start.elapsed() < Duration::from_secs(15),
             "{:?}",
             start.elapsed()
+        );
+    }
+
+    #[test]
+    fn stdin_is_fed_and_never_printed() {
+        // `rustc -` reads the crate from stdin; its crate name proves it did.
+        let cmd = Command::new("rustc")
+            .args(["--print", "crate-name", "-"])
+            .stdin_bytes("#![crate_name = \"piped\"]\n");
+        assert_eq!(cmd.run_checked().unwrap().stdout_lossy().trim(), "piped");
+        let secret = Command::new("age").stdin_bytes("hunter2");
+        let shown = format!("{secret:?} {secret}");
+        assert!(
+            !shown.contains("hunter2") && shown.contains("<7 bytes>"),
+            "{shown}"
         );
     }
 

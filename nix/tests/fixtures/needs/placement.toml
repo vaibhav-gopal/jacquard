@@ -1,0 +1,9 @@
+# A Postgres need and a backup (nix/tests/apps.nix, nix/tests/needs.nix).
+
+[backup]
+repository = "/var/backup/restic"
+password = "backup-password"   # → secrets/backup-password.age
+
+[apps.notes]
+source = "notes"
+machine = "demo"

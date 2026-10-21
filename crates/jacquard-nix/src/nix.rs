@@ -254,6 +254,27 @@ impl Nix {
         Ok(out_paths(&cmd.run_checked()?))
     }
 
+    /// The argv of [`Nix::build_from_inputs`].
+    pub fn build_from_inputs_command(&self, flakeref: &str, installable: &str) -> Command {
+        self.build_command(&[installable])
+            .args(["--inputs-from", flakeref])
+    }
+
+    /// [`Nix::build`] with flake names (`nixpkgs#age`) resolved to
+    /// `flakeref`'s own inputs (`--inputs-from`), so the tool is the one
+    /// that flake pins.
+    pub fn build_from_inputs(
+        &self,
+        flakeref: &str,
+        installable: &str,
+    ) -> Result<Vec<String>, NixError> {
+        Ok(out_paths(
+            &self
+                .build_from_inputs_command(flakeref, installable)
+                .run_checked()?,
+        ))
+    }
+
     /// The argv of [`Nix::store_reachable`].
     pub fn store_info_command(&self, store: &str) -> Command {
         self.command("store").args(["info", "--store", store])
