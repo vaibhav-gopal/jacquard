@@ -173,9 +173,8 @@ fn machine(
 }
 
 pub(crate) fn run(args: &DriftArgs) -> Result<ExitCode> {
-    let status = Client::new(&args.controller, "").status()?;
-    let latest = status
-        .latest
+    let latest = Client::new(&args.controller, "")
+        .latest()?
         .ok_or("the controller has no release yet: nothing is desired")?;
     let names: Vec<String> = if args.machines.is_empty() {
         latest.machines.keys().cloned().collect()

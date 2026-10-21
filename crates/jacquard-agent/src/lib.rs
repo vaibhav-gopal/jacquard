@@ -24,6 +24,7 @@
 #![allow(clippy::print_stderr)]
 
 mod client;
+pub mod commands;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -156,6 +157,10 @@ pub fn run(cfg: &Config) -> Result<(), Error> {
         cfg.controller,
         state.last_release
     ));
+    {
+        let (cfg, client) = (cfg.clone(), client.clone());
+        thread::spawn(move || commands::command_loop(&cfg, &client));
+    }
     loop {
         let desired = match client.desired(state.last_release, cfg.wait) {
             Ok(Some(d)) => d,

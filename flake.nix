@@ -20,15 +20,17 @@
         pkgs:
         let
           craneLib = crane.mkLib pkgs;
-          # Cargo sources plus what the crates embed (*.nix via include_str!)
-          # and their test fixtures.
+          # Cargo sources plus what the crates embed (*.nix via include_str!,
+          # the dashboard: web/dist is checked in, so no JavaScript tooling
+          # here) and their test fixtures.
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             filter =
               path: type:
               craneLib.filterCargoSources path type
               || builtins.match ".*/crates/.*\\.nix" path != null
-              || builtins.match ".*/crates/.*/tests/fixtures(/.*)?" path != null;
+              || builtins.match ".*/crates/.*/tests/fixtures(/.*)?" path != null
+              || builtins.match ".*/web(/dist(/app\\.js)?|/index\\.html|/style\\.css)?" path != null;
           };
           # The flake as seen by `builtins.getFlake`: the binary evaluates
           # Jacquard's Nix library from here. It includes the Rust sources
@@ -42,6 +44,9 @@
               ./Cargo.toml
               ./Cargo.lock
               ./crates
+              ./web/index.html
+              ./web/style.css
+              ./web/dist
             ];
           };
           commonArgs = {
@@ -60,6 +65,8 @@
               # jacquard-git's tests drive git on temporary repos.
               nativeCheckInputs = [ pkgs.git ];
               JACQUARD_FLAKE = "path:${libFlake}";
+              # The notification tests post to a local receiver with curl.
+              nativeCheckInputs = [ pkgs.curl ];
               meta.mainProgram = "jacquard";
             }
           );
@@ -141,6 +148,12 @@
           dotfiles-plan = import ./nix/tests/dotfiles-plan.nix {
             inherit pkgs nixpkgs;
             inherit (j) jacquard;
+          };
+          # The embedded dashboard; the API denies a forged non-admin.
+          dashboard = import ./nix/tests/dashboard.nix {
+            inherit pkgs;
+            inherit (j) jacquard;
+            controller = ./nix/modules/controller.nix;
           };
           # The example app as an `app` unit: hardened, state, secret, health,
           # ingress, rollback.

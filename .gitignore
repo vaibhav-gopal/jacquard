@@ -4,4 +4,3 @@
 .direnv/
 .jacquard/
 web/node_modules/
-web/dist/

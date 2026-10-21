@@ -33,30 +33,9 @@ pub enum Gate {
     Approve,
 }
 
-/// Where a release stands on one machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RolloutState {
-    /// It is the machine's desired state (or was, until a newer one).
-    Released,
-    /// `auto`: waiting for an earlier wave to be healthy.
-    Waiting,
-    /// `approve` / `manual`: waiting for `jacquard approve`.
-    Pending,
-    /// A newer release replaced it before it was released.
-    Superseded,
-}
-
-impl RolloutState {
-    /// The database spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Released => "released",
-            Self::Waiting => "waiting",
-            Self::Pending => "pending",
-            Self::Superseded => "superseded",
-        }
-    }
-}
+/// Where a release stands on one machine; the API's type, stored by its
+/// wire spelling.
+pub use jacquard_api::RolloutState;
 
 /// The database spelling of a mode.
 pub(crate) fn mode_str(mode: PolicyMode) -> &'static str {
@@ -133,7 +112,7 @@ impl Store {
     fn set_state(&self, release: i64, machine: &str, state: RolloutState) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE rollouts SET state = ?1, updated_at = ?2 WHERE release = ?3 AND machine = ?4",
-            params![state.as_str(), now(), release, machine],
+            params![state.as_wire(), now(), release, machine],
         )?;
         Ok(())
     }
@@ -226,6 +205,16 @@ impl Store {
             approved.push(r.machine.clone());
         }
         Ok(approved)
+    }
+
+    /// The machines of `release` waiting for approval.
+    pub fn pending(&self, release: i64) -> Result<Vec<String>, Error> {
+        Ok(self
+            .rows(release)?
+            .into_iter()
+            .filter(|r| r.state == "pending")
+            .map(|r| r.machine)
+            .collect())
     }
 
     fn newest_for(&self, machine: &str) -> Result<i64, Error> {

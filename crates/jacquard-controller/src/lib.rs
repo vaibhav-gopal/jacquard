@@ -10,8 +10,12 @@
 //!   behind a trait.
 //! - [`checks`]: the optional GitHub checks gate for watched inputs.
 //! - [`server`]: the HTTP API (long-poll desired state, reports, status,
-//!   approve, rollback).
+//!   the event stream, the embedded dashboard).
+//! - [`dashboard`]: the dashboard's queries and typed actions (approve,
+//!   rollback, release now, unit commands), run by [`actions`] (locks,
+//!   timeouts, cancellation).
 //! - [`identity`]: who is calling (Tailscale `WhoIs`, or a static allowlist).
+//! - [`notify`]: ntfy and webhook sinks.
 //!
 //! The binary cache is not Rust: the NixOS module runs harmonia, which
 //! signs the controller's store on the fly (§16).
@@ -19,16 +23,21 @@
 // A daemon: logs go to stderr (the journal).
 #![allow(clippy::print_stderr)]
 
+pub mod actions;
 pub mod checks;
+pub mod dashboard;
 pub mod fleet;
 pub mod identity;
+pub mod notify;
 pub mod pipeline;
 pub mod release;
 pub mod rollout;
 pub mod server;
 pub mod store;
+mod web;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -38,6 +47,7 @@ use jacquard_nix::Nix;
 
 pub use fleet::Builders;
 pub use identity::{Allowlist, DEFAULT_AGENT_TAG, Identify, Tailscale};
+pub use notify::Sink;
 pub use pipeline::{Pipeline, Schedule, Watch, Workspace};
 pub use rollout::Gate;
 pub use store::Store;
@@ -94,6 +104,12 @@ pub struct Config {
     pub max_wait: Duration,
     /// Timeout for each `nix` call.
     pub nix_timeout: Duration,
+    /// Tailnet logins allowed to run typed actions.
+    pub admins: Vec<String>,
+    /// Default and longest timeout of a typed action.
+    pub action_timeout: Duration,
+    /// Where failures, pending approvals and rollbacks are announced.
+    pub notify: Vec<Sink>,
 }
 
 impl Config {
@@ -153,28 +169,63 @@ pub fn run(cfg: Config) -> Result<(), Error> {
     let db = cfg.db();
     Store::open(&db)?;
     let pipeline = cfg.pipeline()?.map(|p| Arc::new(Mutex::new(p)));
+    let mut poll_now = None;
     if let Some(p) = &pipeline {
         let (p, db, every) = (Arc::clone(p), db.clone(), cfg.poll_interval);
-        thread::spawn(move || poll_loop(&db, &p, every));
+        let (tx, rx) = mpsc::channel();
+        poll_now = Some(tx);
+        thread::spawn(move || poll_loop(&db, &p, every, &rx));
+    }
+    if !cfg.notify.is_empty() {
+        let (db, sinks) = (db.clone(), cfg.notify.clone());
+        thread::spawn(move || notify::run(&db, &sinks));
     }
     let ctx = Arc::new(server::Context {
-        db,
-        identity: cfg.identity,
-        max_wait: cfg.max_wait,
+        admins: cfg.admins,
+        action_timeout: cfg.action_timeout,
+        poll_now,
         pipeline,
+        ..server::Context::new(db, cfg.identity, cfg.max_wait)
     });
     server::serve(&cfg.listen, ctx)
 }
 
-fn poll_loop(db: &Path, pipeline: &Mutex<Pipeline>, every: Duration) {
+/// One pipeline tick; the release it made, if any.
+fn tick(db: &Path, pipeline: &Mutex<Pipeline>) -> Result<Option<i64>, Error> {
+    let mut store = Store::open(db)?;
+    let before = store.latest()?.map(|l| l.id);
+    let mut p = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+    p.tick(&mut store, store::now())?;
+    let after = store.latest()?.map(|l| l.id);
+    Ok(after.filter(|a| Some(*a) != before))
+}
+
+/// Tick the pipeline every `every`, or at once when asked through `now`
+/// (the release action), answering everyone who asked.
+fn poll_loop(
+    db: &Path,
+    pipeline: &Mutex<Pipeline>,
+    every: Duration,
+    now: &mpsc::Receiver<mpsc::Sender<Result<Option<i64>, String>>>,
+) {
+    let mut asked = Vec::new();
     loop {
-        let result = Store::open(db).and_then(|mut store| {
-            let mut p = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
-            p.tick(&mut store, store::now())
-        });
-        if let Err(e) = result {
-            log(&format!("poll failed: {e}"));
+        let result = tick(db, pipeline);
+        match &result {
+            Ok(Some(id)) => log(&format!("release {id}")),
+            Ok(None) => {}
+            Err(e) => log(&format!("poll failed: {e}")),
         }
-        thread::sleep(every);
+        for reply in asked.drain(..) {
+            let _ = mpsc::Sender::send(
+                &reply,
+                result.as_ref().map(|r| *r).map_err(ToString::to_string),
+            );
+        }
+        match now.recv_timeout(every) {
+            Ok(reply) => asked.push(reply),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(every),
+        }
     }
 }

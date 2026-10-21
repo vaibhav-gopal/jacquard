@@ -288,18 +288,29 @@ mod tests {
             panic!("expected controller");
         };
         assert_eq!(args.serve.watch, ["hello", "alfred:checks"]);
-        let cli = Cli::try_parse_from(["jacquard", "approve", "7", "a1", "a2"]).unwrap();
+        let c = ["--controller", "http://c:7840"];
+        let with = |args: &[&'static str]| -> Vec<&'static str> {
+            ["jacquard"].iter().chain(args).chain(&c).copied().collect()
+        };
+        let cli = Cli::try_parse_from(with(&["approve", "7", "a1", "a2"])).unwrap();
         let Command::Approve(args) = cli.command else {
             panic!("expected approve");
         };
         assert_eq!((args.release, args.machines.len()), (7, 2));
-        assert_eq!(args.url.controller, "http://127.0.0.1:7840");
-        assert!(Cli::try_parse_from(["jacquard", "rollback", "--input", "hello"]).is_ok());
-        assert!(Cli::try_parse_from(["jacquard", "rollback", "--release", "3"]).is_ok());
-        assert!(Cli::try_parse_from(["jacquard", "rollback"]).is_err());
+        assert_eq!(args.url.controller, "http://c:7840");
+        // Actions go to a named controller: an admin login, from WhoIs.
+        assert!(Cli::try_parse_from(["jacquard", "approve", "7"]).is_err());
+        assert!(Cli::try_parse_from(with(&["rollback", "--input", "hello"])).is_ok());
+        assert!(Cli::try_parse_from(with(&["rollback", "--release", "3"])).is_ok());
         assert!(
-            Cli::try_parse_from(["jacquard", "rollback", "--input", "x", "--release", "3"])
-                .is_err()
+            Cli::try_parse_from(with(&["rollback", "--release", "3", "--machine", "box"])).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(with(&["rollback", "--input", "x", "--machine", "box"])).is_err()
+        );
+        assert!(Cli::try_parse_from(with(&["rollback"])).is_err());
+        assert!(
+            Cli::try_parse_from(with(&["rollback", "--input", "x", "--release", "3"])).is_err()
         );
     }
 }

@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use jacquard_api::{Desired, PREFIX, Report, Status};
+use jacquard_api::weft::AgentCommandResultRequest;
+use jacquard_api::{Command, Desired, Latest, PREFIX, Report};
 
 /// Connection settings for one controller.
 #[derive(Debug, Clone)]
@@ -77,24 +78,26 @@ impl Client {
         }
     }
 
-    /// `GET /api/v1/status` (open to loopback and fleet machines).
-    pub fn status(&self) -> Result<Status, String> {
-        let url = self.url("/status");
+    /// `GET /api/v1/latest`: the newest release (`None` before the first),
+    /// for `jacquard drift`. Open to any tailnet identity and loopback.
+    pub fn latest(&self) -> Result<Option<Latest>, String> {
+        let url = self.url("/latest");
         let mut resp = agent(Duration::from_secs(30))
             .get(&url)
             .call()
             .map_err(|e| format!("GET {url}: {e}"))?;
         match resp.status().as_u16() {
             200 => serde_json::from_str(&body(&mut resp))
+                .map(Some)
                 .map_err(|e| format!("GET {url}: bad response: {e}")),
+            204 => Ok(None),
             code => Err(format!("GET {url}: HTTP {code}: {}", body(&mut resp))),
         }
     }
 
-    /// Send a report.
-    pub fn report(&self, report: &Report) -> Result<(), String> {
-        let url = self.url("/report");
-        let json = serde_json::to_string(report).map_err(|e| e.to_string())?;
+    fn post<T: serde::Serialize>(&self, path: &str, value: &T) -> Result<(), String> {
+        let url = self.url(path);
+        let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
         let mut resp = self
             .quick
             .post(&url)
@@ -105,5 +108,38 @@ impl Client {
             200 => Ok(()),
             code => Err(format!("POST {url}: HTTP {code}: {}", body(&mut resp))),
         }
+    }
+
+    /// Send a report.
+    pub fn report(&self, report: &Report) -> Result<(), String> {
+        self.post("/report", report)
+    }
+
+    /// Long-poll for the next typed action; `None` if none arrived within
+    /// `wait`.
+    pub fn next_command(&self, wait: Duration) -> Result<Option<Command>, String> {
+        let url = self.url(&format!("/commands/{}", self.machine));
+        let mut resp = agent(wait + Duration::from_secs(30))
+            .get(&url)
+            .query("wait", wait.as_secs().to_string())
+            .call()
+            .map_err(|e| format!("GET {url}: {e}"))?;
+        match resp.status().as_u16() {
+            200 => serde_json::from_str(&body(&mut resp))
+                .map(Some)
+                .map_err(|e| format!("GET {url}: bad response: {e}")),
+            204 => Ok(None),
+            code => Err(format!("GET {url}: HTTP {code}: {}", body(&mut resp))),
+        }
+    }
+
+    /// Answer typed action `id`.
+    pub fn command_result(&self, id: i64, ok: bool, output: &str) -> Result<(), String> {
+        let result = AgentCommandResultRequest {
+            id,
+            ok,
+            output: output.to_owned(),
+        };
+        self.post(&format!("/commands/{id}/result"), &result)
     }
 }

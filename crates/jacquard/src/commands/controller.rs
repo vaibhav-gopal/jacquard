@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use jacquard_controller::{
     Allowlist, Builders, Config, DB_FILE, DEFAULT_AGENT_TAG, DeploymentsConfig, Gate, Identify,
-    Schedule, Store, Tailscale, Watch, release,
+    Schedule, Sink, Store, Tailscale, Watch, release,
 };
 use jacquard_tailscale::LocalApi;
 
@@ -115,6 +115,24 @@ pub(crate) struct ServeArgs {
     /// one this binary was built from].
     #[arg(long, env = "JACQUARD_FLAKE", value_name = "FLAKEREF")]
     pub(crate) jacquard_flake: Option<String>,
+
+    /// A tailnet login allowed to run typed actions (release, approve,
+    /// rollback, restart, health, logs), repeatable. Nobody else may.
+    #[arg(long, value_name = "LOGIN")]
+    pub(crate) admin: Vec<String>,
+
+    /// Default and longest timeout of a typed action, in seconds.
+    #[arg(long, default_value_t = 120, value_name = "SECS")]
+    pub(crate) action_timeout: u64,
+
+    /// Announce failures, pending approvals and rollbacks to this ntfy
+    /// topic URL, repeatable.
+    #[arg(long, value_name = "URL")]
+    pub(crate) ntfy: Vec<String>,
+
+    /// Announce them as JSON POSTs to this URL, repeatable.
+    #[arg(long, value_name = "URL")]
+    pub(crate) webhook: Vec<String>,
 }
 
 /// Arguments for `jacquard controller release`.
@@ -199,6 +217,14 @@ fn serve(args: &ServeArgs) -> Result<ExitCode> {
         identity,
         max_wait: Duration::from_secs(args.max_wait),
         nix_timeout: Duration::from_secs(args.timeout),
+        admins: args.admin.clone(),
+        action_timeout: Duration::from_secs(args.action_timeout.max(1)),
+        notify: args
+            .ntfy
+            .iter()
+            .map(|u| Sink::Ntfy(u.clone()))
+            .chain(args.webhook.iter().map(|u| Sink::Webhook(u.clone())))
+            .collect(),
     };
     jacquard_controller::run(cfg).map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)

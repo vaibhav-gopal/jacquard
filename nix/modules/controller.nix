@@ -122,6 +122,36 @@ in
         `WhoIs`. Only for networks without a tailnet.
       '';
     };
+    admins = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "vaibhav@github" ];
+      description = ''
+        Tailnet logins allowed to run typed actions (release, approve,
+        rollback, restart, health, logs) from the dashboard or API. Everyone
+        else is denied. Serve the dashboard with
+        `tailscale serve --bg http://127.0.0.1:<port>`, which identifies the
+        user (`Tailscale-User-Login`).
+      '';
+    };
+    actionTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 120;
+      description = "Default and longest timeout of a typed action, in seconds.";
+    };
+    notify = {
+      ntfy = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "https://ntfy.sh/my-fleet" ];
+        description = "ntfy topic URLs told about failures, pending approvals and rollbacks.";
+      };
+      webhook = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "URLs that get a JSON POST for failures, pending approvals and rollbacks.";
+      };
+    };
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -162,7 +192,7 @@ in
         pkgs.git
         # ssh-ng:// builders and the deployments repo's deploy key.
         pkgs.openssh
-        # The GitHub checks gate.
+        # The GitHub checks gate and the notification sinks.
         pkgs.curl
       ];
       serviceConfig = {
@@ -176,7 +206,21 @@ in
             (toString cfg.pollInterval)
             "--state-dir"
             "/var/lib/jacquard"
+            "--action-timeout"
+            (toString cfg.actionTimeout)
           ]
+          ++ lib.concatMap (a: [
+            "--admin"
+            a
+          ]) cfg.admins
+          ++ lib.concatMap (u: [
+            "--ntfy"
+            u
+          ]) cfg.notify.ntfy
+          ++ lib.concatMap (u: [
+            "--webhook"
+            u
+          ]) cfg.notify.webhook
           ++ lib.optionals (cfg.machines != null) [
             "--machines"
             cfg.machines

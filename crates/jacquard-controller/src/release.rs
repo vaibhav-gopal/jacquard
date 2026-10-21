@@ -229,34 +229,62 @@ pub fn manual_release(
     store.create_release("manual", "cli", None, &plan, &machines, Gate::Immediate)
 }
 
-/// `jacquard rollback --release R` (DESIGN.md §14): a new release with
-/// release `R`'s plan and desired state, gated like any other release.
-pub fn rollback_release(store: &mut Store, id: i64, actor: &str) -> Result<i64, Error> {
-    let Some(old) = store.release(id)? else {
-        store.event(
-            "rollback",
-            actor,
-            &id.to_string(),
-            "refused",
-            "no such release",
-        )?;
-        return Err(format!("no release {id}").into());
+/// Rollback of a release (DESIGN.md §14), `jacquard rollback --release R
+/// [--machine M]`: a new release in which `machine` (or every machine of
+/// release `R`) runs what `R` had, while the others keep their newest
+/// desired state. It is gated like any release (waves for `auto`
+/// machines); the rollback is `actor`'s decision, so the `approve` and
+/// `manual` machines it names are approved by them. It records no source,
+/// so the pipeline doesn't take it for a moved source.
+pub fn rollback_release(
+    store: &mut Store,
+    id: i64,
+    machine: Option<&str>,
+    actor: &str,
+) -> Result<i64, Error> {
+    let refuse = |store: &Store, why: String| -> Result<i64, Error> {
+        store.event("rollback", actor, &id.to_string(), "refused", &why)?;
+        Err(why.into())
     };
-    let source = old.plan.sources.machines.clone();
-    let new = store.create_release(
-        "rollback",
-        actor,
-        source.as_deref(),
-        &old.plan,
-        &old.machines,
-        Gate::Policy,
-    )?;
+    let Some(old) = store.release(id)? else {
+        return refuse(store, format!("no release {id}"));
+    };
+    let Some(latest) = store.latest()? else {
+        return refuse(store, "no releases".into());
+    };
+    let (mut plan, mut machines) = (latest.plan, latest.machines);
+    let names: Vec<String> = match machine {
+        Some(m) => vec![m.to_owned()],
+        None => old.machines.keys().cloned().collect(),
+    };
+    for name in &names {
+        let Some(desired) = old.machines.get(name) else {
+            return refuse(store, format!("release {id} has nothing for {name}"));
+        };
+        machines.insert(name.clone(), desired.clone());
+        match old.plan.machines.get(name) {
+            Some(p) => plan.machines.insert(name.clone(), p.clone()),
+            None => plan.machines.shift_remove(name),
+        };
+    }
+    let new = store.create_release("rollback", actor, None, &plan, &machines, Gate::Policy)?;
+    let pending: Vec<String> = store
+        .pending(new)?
+        .into_iter()
+        .filter(|m| names.contains(m))
+        .collect();
+    if !pending.is_empty() {
+        store.approve(new, &pending, actor)?;
+    }
     store.event(
         "rollback",
         actor,
         &new.to_string(),
         "ok",
-        &format!("release {new} restores release {id}"),
+        &format!(
+            "release {new} puts {} back on release {id}",
+            machine.unwrap_or("every machine")
+        ),
     )?;
     Ok(new)
 }
@@ -451,13 +479,13 @@ mod tests {
         let e = |x: &str| parse_manual(x).unwrap();
         let r1 = manual_release(&mut s, &[e("a=/nix/store/a1")]).unwrap();
         manual_release(&mut s, &[e("a=/nix/store/a2")]).unwrap();
-        let r3 = rollback_release(&mut s, r1, "cli").unwrap();
+        let r3 = rollback_release(&mut s, r1, None, "cli").unwrap();
         let d = s.desired("a", None).unwrap().unwrap();
         assert_eq!(
             (d.release, d.desired.units[0].path.as_str()),
             (r3, "/nix/store/a1")
         );
-        assert!(rollback_release(&mut s, 99, "cli").is_err());
+        assert!(rollback_release(&mut s, 99, None, "cli").is_err());
         let events = s.status().unwrap().events;
         assert!(
             events
@@ -468,6 +496,71 @@ mod tests {
             events
                 .iter()
                 .any(|e| e.kind == "rollback" && e.outcome == "refused")
+        );
+        // A rollback records no source, so polling doesn't re-release.
+        assert_eq!(s.release_info(r3).unwrap().unwrap().source, None);
+    }
+
+    #[test]
+    fn rolling_one_machine_back_leaves_the_others() {
+        let mut s = Store::open(&temp_db("rollback-machine")).unwrap();
+        let e = |x: &str| parse_manual(x).unwrap();
+        let r1 = manual_release(&mut s, &[e("a=/nix/store/a1"), e("b=/nix/store/b1")]).unwrap();
+        manual_release(&mut s, &[e("a=/nix/store/a2"), e("b=/nix/store/b2")]).unwrap();
+        let r3 = rollback_release(&mut s, r1, Some("a"), "alice").unwrap();
+        let latest = s.latest().unwrap().unwrap();
+        assert_eq!(latest.id, r3);
+        assert_eq!(latest.machines["a"].units[0].path, "/nix/store/a1");
+        assert_eq!(latest.machines["b"].units[0].path, "/nix/store/b2");
+        assert_eq!(s.release_info(r3).unwrap().unwrap().trigger, "rollback");
+        assert!(rollback_release(&mut s, r1, Some("zzz"), "alice").is_err());
+    }
+
+    #[test]
+    fn a_rollback_approves_the_gated_machines_it_names() {
+        let mut s = Store::open(&temp_db("rollback-gated")).unwrap();
+        let e = |x: &str| parse_manual(x).unwrap();
+        let r1 = manual_release(&mut s, &[e("a=/nix/store/a1")]).unwrap();
+        manual_release(&mut s, &[e("a=/nix/store/a2")]).unwrap();
+        // `a` becomes an `approve` machine: a rollback still lands, approved
+        // by whoever asked for it.
+        let mut latest = s.latest().unwrap().unwrap();
+        latest.machines["a"].policy.mode = jacquard_plan::PolicyMode::Approve;
+        let mut old = s.release(r1).unwrap().unwrap();
+        old.machines["a"].policy.mode = jacquard_plan::PolicyMode::Approve;
+        let r3 = s
+            .create_release(
+                "manual",
+                "cli",
+                None,
+                &latest.plan,
+                &latest.machines,
+                Gate::Immediate,
+            )
+            .unwrap();
+        let r4 = s
+            .create_release(
+                "manual",
+                "cli",
+                None,
+                &old.plan,
+                &old.machines,
+                Gate::Immediate,
+            )
+            .unwrap();
+        let r5 = rollback_release(&mut s, r3, Some("a"), "alice").unwrap();
+        assert!(r5 > r4);
+        let d = s.desired("a", None).unwrap().unwrap();
+        assert_eq!(
+            (d.release, d.desired.units[0].path.as_str()),
+            (r5, "/nix/store/a2")
+        );
+        assert!(
+            s.status()
+                .unwrap()
+                .events
+                .iter()
+                .any(|e| e.kind == "approve" && e.actor == "alice" && e.outcome == "ok")
         );
     }
 }

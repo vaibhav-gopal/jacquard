@@ -849,10 +849,14 @@ As built (M4):
   with it, so a revision with different inputs of its own stays
   consistent). The previous pin is found in the last 50 `flake.lock`
   commits, and the change runs through the pipeline like a bump.
-- `jacquard rollback --release <id>` records a new release with that
-  release's plan and desired state, gated by policy.
-- Both, like `jacquard approve`, are typed `POST` actions the controller
-  takes from loopback only until people have tailnet identities (M6).
+- `jacquard rollback --release <id> [--machine M]` records a new release
+  in which `M` (or every machine of release `id`) runs what `id` had and
+  the others keep their newest desired state. It is gated by policy
+  (waves for `auto` machines); the `approve`/`manual` machines it names
+  are approved by whoever asked for it, since asking is the decision. It
+  records no source, so polling doesn't take it for a moved source.
+- Both, like `jacquard approve`, are the dashboard's typed actions
+  (§17.1): the CLI posts them to `--controller` as an admin login.
 
 ## 15. Tailscale integration
 
@@ -922,18 +926,63 @@ As built (M4):
 
 ## 17. State, API, observability
 
-- **SQLite** on the controller: releases, units, machine status, approvals,
-  an append-only audit log, health history. It can be rebuilt from git and
-  agent reports.
+- **SQLite** on the controller: releases, units, machine status, rollouts
+  (approvals and waves), an append-only audit log, health history. It can
+  be rebuilt from git and agent reports.
 - **API**: HTTP + SSE, defined in a Weft schema (`schema/jacquard.weft`).
-  Types are hand-written behind one crate until Weft's service layer lands.
+  `weft gen` writes the Rust types (`jacquard-api`) and the TypeScript
+  client (`web/src/gen`), both checked in.
 - **Dashboard** (tailnet-only), a TypeScript SPA embedded in the binary:
   - fleet grid, with units per machine, current vs desired, health
   - releases with diffs (inputs, units affected, closure delta)
-  - approvals
+  - rollouts and approvals
   - audit log
   - app detail: routes, needs, logs
 - **Notifications**: optional ntfy or webhook sinks.
+
+### 17.1 As built (M6)
+- **Schema**: services `Agent` (the agent protocol) and `Dashboard`
+  (queries, typed actions, the `Audit` event). JSON is Weft's: camelCase,
+  i64 as decimal strings. `cargo test -p jacquard-api` runs `weft check
+  --verify` in `schema/` when a `weft` binary is on `PATH` (required with
+  `JACQUARD_CI=1`). Weft is not a Cargo dependency: `jacquard-api` compiles
+  only the generated data and service types, over a small local stand-in
+  for what they use of `weft-runtime`/`weft-wire`; the generated axum
+  adapter, dispatch and clients are checked in but not built. `Desired`
+  and `Latest` stay hand-written (they embed jacquard-plan's typed
+  `Unit`); `Desired` is pinned to the generated shape by a test.
+- **Routes**: each `Dashboard` method is `POST /<message path>`
+  (`/api/v1/actions/approve`); `GET /api/v1/events` is SSE;
+  `GET /api/v1/latest` is the newest release's desired state and
+  addresses (`jacquard drift`); agents fetch typed actions with
+  `GET /api/v1/commands/<machine>` (long-poll) and answer on
+  `POST /api/v1/commands/<id>/result`.
+- **Identity**: `Tailscale-User-Login` (set by `tailscale serve`) is
+  trusted only from loopback; other peers are identified by `WhoIs`
+  (untagged nodes' owner). Reads need any identity or loopback; actions
+  need a login in `services.jacquard.controller.admins`. Denials are
+  audited.
+- **Typed actions**: release (a pipeline tick now), approve (machines of a
+  release, or every pending one), rollback (§14), input rollback (lock
+  splicing, §14), restart app, re-run health, logs (app units only,
+  `journalctl`), cancel. Each runs on its own thread under a lock
+  (`release`, or the unit), with a timeout capped by `actionTimeout`;
+  on timeout it is cancelled and the agent command with it. An input
+  rollback evaluates and builds under the pipeline's mutex, so it may need
+  a longer `actionTimeout`. `jacquard approve` and `jacquard rollback`
+  post the same actions.
+- **Rollouts** (one model with §13.5's gating): every release has a
+  rollout row per machine (`released`, `waiting` for a wave, `pending`
+  approval, `superseded`); agents only receive released rows, and a
+  pending row is announced as an `approval` event. The dashboard lists
+  rollouts (pending first) and a release's rollout with its diff.
+- **Dashboard**: `web/` (TypeScript, built with bun into the checked-in
+  `web/dist/app.js`, embedded with `include_bytes!`); hash-routed views
+  re-render on audit events. Needs aren't in the plan yet, so app detail
+  shows runtime, routes, health and logs.
+- **Notifications**: a thread tails the audit log and sends failures,
+  pending approvals and rollbacks to `notify.ntfy` / `notify.webhook`
+  with `curl`.
 
 ## 18. CLI
 
@@ -965,11 +1014,11 @@ jacquard/
     jacquard-activate    activators (§11.2), app host, ingress reconciliation
     jacquard-secrets     age decryption on the agent
     jacquard-dev         local runner for `jacquard dev`
-    jacquard-api         API types (hand-written → Weft-generated)
+    jacquard-api         API types, generated by Weft from schema/
     jacquard-controller  pipeline, state, HTTP/SSE, cache
     jacquard-agent       poll loop, activation, guard, health, reporting
     jacquard             the binary (clap)
-  web/                   dashboard (TypeScript, Vite), embedded
+  web/                   dashboard (TypeScript, bun), embedded
   nix/
     lib/                 mkDeployments, manifest schema + validation, placeholder resolution,
                          port allocation against jacquard.lock, machine-source default derivation
