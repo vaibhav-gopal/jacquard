@@ -102,8 +102,11 @@ impl Actions {
         let (tx, rx) = mpsc::channel();
         let theirs = cancel.clone();
         thread::spawn(move || {
-            let _held = held;
-            let _ = tx.send(f(&theirs));
+            let result = f(&theirs);
+            // Release before answering, so a caller that has the result can
+            // start the next action on the same key at once.
+            drop(held);
+            let _ = tx.send(result);
         });
         match rx.recv_timeout(timeout) {
             Ok(r) => r.map_err(ActionError::Failed),
@@ -127,7 +130,12 @@ mod tests {
     #[test]
     fn results_timeouts_cancellation_and_locks() {
         let a = Actions::new();
-        assert_eq!(a.run("k", Duration::from_secs(5), |_| Ok(7)), Ok(7));
+        // Back to back on one key: the lock is released before the result
+        // is sent, so a finished action never leaves its key busy.
+        for _ in 0..500 {
+            assert_eq!(a.run("k", Duration::from_secs(5), |_| Ok(7)), Ok(7));
+            assert!(!a.is_held("k"));
+        }
         assert_eq!(
             a.run::<(), _>("k", Duration::from_secs(5), |_| Err("no".into())),
             Err(ActionError::Failed("no".into()))
