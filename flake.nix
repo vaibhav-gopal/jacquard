@@ -62,11 +62,13 @@
             commonArgs
             // {
               inherit cargoArtifacts;
-              # jacquard-git's tests drive git on temporary repos.
-              nativeCheckInputs = [ pkgs.git ];
+              # jacquard-git's tests drive git on temporary repos; the
+              # notification tests post to a local receiver with curl.
+              nativeCheckInputs = [
+                pkgs.git
+                pkgs.curl
+              ];
               JACQUARD_FLAKE = "path:${libFlake}";
-              # The notification tests post to a local receiver with curl.
-              nativeCheckInputs = [ pkgs.curl ];
               meta.mainProgram = "jacquard";
             }
           );
