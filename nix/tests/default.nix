@@ -297,6 +297,42 @@ let
       };
     };
 
+    # With Jacquard's packages, darwin and standalone machines get an
+    # `agent` unit; NixOS machines carry the agent in the layer instead.
+    agent_units = {
+      expr =
+        let
+          ms = machinesFromFlake {
+            inherit flake;
+            layer = { };
+            agentPackages = {
+              aarch64-darwin.default.drvPath = "/nix/store/0000-jacquard-darwin.drv";
+              aarch64-linux.default.drvPath = "/nix/store/0000-jacquard-arm.drv";
+            };
+          };
+          agents = m: builtins.filter (u: u.kind == "agent") ms.${m}.units;
+        in
+        {
+          mac = agents "mac";
+          pi = map (u: u.drvPath) (agents "pi");
+          box = agents "box";
+          plain = builtins.filter (u: u.kind == "agent") machines.mac.units;
+        };
+      expected = {
+        mac = [
+          {
+            id = "agent";
+            kind = "agent";
+            attr = "packages.aarch64-darwin.default";
+            drvPath = "/nix/store/0000-jacquard-darwin.drv";
+          }
+        ];
+        pi = [ "/nix/store/0000-jacquard-arm.drv" ];
+        box = [ ];
+        plain = [ ];
+      };
+    };
+
     empty_flake = {
       expr = machinesFromFlake { flake = { }; };
       expected = { };

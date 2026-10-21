@@ -165,6 +165,16 @@ impl From<RunError> for NixError {
     }
 }
 
+/// `--print-out-paths` output: one path per line.
+fn out_paths(out: &crate::process::Output) -> Vec<String> {
+    out.stdout_lossy()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Nix {
     /// Use this `nix` executable instead of the one on `PATH`.
     pub fn with_program(mut self, program: impl Into<OsString>) -> Self {
@@ -220,14 +230,7 @@ impl Nix {
     /// `nix build --no-link --print-out-paths <installables>`: the output
     /// paths, one per output, in Nix's order.
     pub fn build(&self, installables: &[&str]) -> Result<Vec<String>, NixError> {
-        let out = self.build_command(installables).run_checked()?;
-        Ok(out
-            .stdout_lossy()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect())
+        Ok(out_paths(&self.build_command(installables).run_checked()?))
     }
 
     /// The argv of [`Nix::build`] (for dry runs and logging).
@@ -235,6 +238,34 @@ impl Nix {
         self.command("build")
             .args(["--no-link", "--print-out-paths"])
             .args(installables)
+    }
+
+    /// [`Nix::build`], dispatching derivations to remote builders
+    /// (`--builders`, e.g. `ssh-ng://vgkraken aarch64-linux`; the caller
+    /// must be a trusted user of the daemon, as root is).
+    pub fn build_with(
+        &self,
+        installables: &[&str],
+        builders: &str,
+    ) -> Result<Vec<String>, NixError> {
+        let cmd = self
+            .build_command(installables)
+            .args(["--builders", builders]);
+        Ok(out_paths(&cmd.run_checked()?))
+    }
+
+    /// The argv of [`Nix::store_reachable`].
+    pub fn store_info_command(&self, store: &str) -> Command {
+        self.command("store").args(["info", "--store", store])
+    }
+
+    /// Whether the store at `store` (e.g. `ssh-ng://vgkraken`) answers
+    /// within `timeout`: a builder's availability check.
+    pub fn store_reachable(&self, store: &str, timeout: Duration) -> bool {
+        self.store_info_command(store)
+            .timeout(timeout)
+            .run()
+            .is_ok_and(|o| o.status.success())
     }
 
     /// The argv of [`Nix::copy`] (for dry runs and logging).
@@ -350,6 +381,24 @@ mod tests {
                 "/nix/store/a"
             ]
         );
+    }
+
+    #[test]
+    fn builders_and_store_info_argv() {
+        let nix = Nix::default();
+        let cmd = nix
+            .build_command(&["/nix/store/a.drv^out"])
+            .args(["--builders", "ssh-ng://kraken aarch64-linux"]);
+        assert_eq!(
+            argv(&cmd)[7..],
+            ["--builders", "ssh-ng://kraken aarch64-linux"]
+        );
+        assert_eq!(
+            argv(&nix.store_info_command("ssh-ng://kraken"))[3..],
+            ["store", "info", "--store", "ssh-ng://kraken"]
+        );
+        let missing = Nix::default().with_program("jacquard-no-such-nix");
+        assert!(!missing.store_reachable("ssh-ng://kraken", Duration::from_secs(5)));
     }
 
     #[test]

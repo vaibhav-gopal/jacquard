@@ -6,8 +6,9 @@
 //! | `GET /api/v1/desired/<machine>?since=<release>&wait=<secs>` | long-poll: [`Desired`] (200) once a release newer than `since` exists, else 204 after `wait` |
 //! | `POST /api/v1/report` | [`Report`] from an agent |
 //! | `GET /api/v1/ping` | an agent checks it can reach the controller (the connectivity guard) |
-//! | `GET /api/v1/status` | [`Status`] |
+//! | `GET /api/v1/status` | [`Status`], with the newest release's desired state ([`Latest`]) |
 
+use indexmap::IndexMap;
 use jacquard_plan::{Policy, Unit};
 use serde::{Deserialize, Serialize};
 
@@ -141,9 +142,24 @@ pub struct Event {
     pub detail: String,
 }
 
+/// The newest release, as `jacquard drift` and the dashboard compare it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Latest {
+    /// Release id.
+    pub release: i64,
+    /// Per machine, what it should run.
+    pub machines: IndexMap<String, MachineDesired>,
+    /// Per machine, how to reach it (the plan's `address`).
+    #[serde(default)]
+    pub addresses: IndexMap<String, String>,
+}
+
 /// Response of `GET /api/v1/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
+    /// The newest release's desired state, if there is a release.
+    #[serde(default)]
+    pub latest: Option<Latest>,
     /// Newest release first.
     pub releases: Vec<ReleaseInfo>,
     /// Per machine, its last report.

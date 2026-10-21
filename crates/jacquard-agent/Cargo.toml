@@ -17,7 +17,6 @@ serde_json.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
-indexmap.workspace = true
 jacquard-controller.workspace = true
 
 [lints]

@@ -367,6 +367,38 @@ let
       expected = lib.mapAttrs (_: _: true) tests.placement_errors.expr;
     };
 
+    # machines.toml [builders]: every placed machine's system needs one.
+    builder_availability = {
+      expr =
+        let
+          withBuilders =
+            builders:
+            (multi {
+              machines = {
+                machines = (builtins.fromTOML (builtins.readFile ./fixtures/multi/machines.toml)).machines;
+                inherit builders;
+              };
+            }).errors;
+          missing = withBuilders { x86_64-linux = "local"; };
+        in
+        {
+          missing = builtins.filter (lib.hasInfix "[builders]") missing;
+          covered = builtins.filter (lib.hasInfix "[builders]") (withBuilders {
+            x86_64-linux = "local";
+            aarch64-darwin = "ssh-ng://mac";
+          });
+          # No [builders] table: no check.
+          unchecked = builtins.filter (lib.hasInfix "[builders]") m.errors;
+        };
+      expected = {
+        missing = [
+          "placement apps.remote: mac is aarch64-darwin, and machines.toml [builders] has no builder for it (builders: x86_64-linux)"
+        ];
+        covered = [ ];
+        unchecked = [ ];
+      };
+    };
+
     root_only_route_cannot_use_a_path = {
       expr = anyInfix "the route is root-only" (
         (jacquardLib.mkDeployments {

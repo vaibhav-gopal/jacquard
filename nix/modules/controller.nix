@@ -30,6 +30,29 @@ in
       example = "github:vaibhav-gopal/dotfiles?dir=nix";
       description = "Machine source flake to poll. Unset: manual releases only.";
     };
+    deployments = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "github:vaibhav-gopal/vg-deployments";
+      description = "Deployments source flake to poll too: its app units join each release. Needs `machines`.";
+    };
+    builders = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        aarch64-linux = "ssh-ng://vgkraken";
+      };
+      description = ''
+        Remote builders by Nix system (store URIs). Builds for other systems
+        run here. A machine whose builder is unreachable waits; the rest of
+        the release proceeds.
+      '';
+    };
+    agentTags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "tag:jacquard" ];
+      description = "Tailscale tags an agent's node must carry (any one of them). Ignored with `allow`.";
+    };
     pollInterval = lib.mkOption {
       type = lib.types.ints.positive;
       default = 60;
@@ -94,6 +117,8 @@ in
       path = [
         config.nix.package
         pkgs.git
+        # ssh-ng:// builders.
+        pkgs.openssh
       ];
       serviceConfig = {
         ExecStart = lib.escapeShellArgs (
@@ -111,6 +136,18 @@ in
             "--machines"
             cfg.machines
           ]
+          ++ lib.optionals (cfg.deployments != null) [
+            "--deployments"
+            cfg.deployments
+          ]
+          ++ lib.concatMap (s: [
+            "--builder"
+            "${s}=${cfg.builders.${s}}"
+          ]) (lib.attrNames cfg.builders)
+          ++ lib.concatMap (t: [
+            "--agent-tag"
+            t
+          ]) cfg.agentTags
           ++ lib.concatMap (m: [
             "--allow"
             "${m}=${cfg.allow.${m}}"

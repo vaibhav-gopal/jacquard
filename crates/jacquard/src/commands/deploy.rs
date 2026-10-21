@@ -4,9 +4,11 @@
 //! 1. Evaluate the machine's plan entry, layered (§10.2).
 //! 2. `nix build` each activatable unit.
 //! 3. `nix copy --to ssh-ng://<dest>`.
-//! 4. Activate remotely: `system` units of kind nixos behind the guard
-//!    (§13.6); darwin and home-manager units directly; `app` units, then
-//!    their health probes, rolling back on failure.
+//! 4. Activate remotely: `system` and standalone `home-manager` units
+//!    behind the connectivity guard (§13.6: a systemd, user-systemd or
+//!    launchd timer), then platform health, rolling back on failure
+//!    (policy `rollback = on-failure`); `agent` units (profile + restart);
+//!    `app` units, then their health probes, rolling back on failure.
 //! 5. Print a summary. Exit 0 only if every unit is active.
 //!
 //! `--unit app:<name> --rollback` reactivates an app's previous generation.
@@ -15,9 +17,9 @@ use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jacquard_activate::guard::{self, Guard, GuardOptions, Outcome};
+use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, HEALTH_SETTLE, Outcome};
 use jacquard_activate::{
-    ActivateError, Activator, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
+    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
     activator_for,
 };
 use jacquard_nix::{Deployments, MachineSource, Nix};
@@ -92,6 +94,8 @@ struct Job {
     unit: Unit,
     source: Source,
     dest: String,
+    /// The target runs macOS (picks the guard backend).
+    darwin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +276,7 @@ fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
             UnitSpec::Nixos { .. }
                 | UnitSpec::Darwin {}
                 | UnitSpec::HomeManager { .. }
+                | UnitSpec::Agent {}
                 | UnitSpec::App { .. }
         ) && !unit.is_embedded();
         let selected = args.unit.as_deref().is_none_or(|id| id == unit.id);
@@ -295,6 +300,7 @@ fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
             unit: unit.clone(),
             source,
             dest,
+            darwin: machine.platform == Platform::Darwin || machine.system.ends_with("-darwin"),
         });
     }
     if jobs.is_empty() {
@@ -314,8 +320,8 @@ fn guard_name() -> String {
     format!("jacquard-guard-{ms}")
 }
 
-fn is_guarded(unit: &Unit) -> bool {
-    matches!(unit.spec, UnitSpec::Nixos { .. })
+fn guard_kind(job: &Job) -> Option<GuardKind> {
+    GuardKind::for_unit(&job.unit, job.darwin)
 }
 
 /// Build, copy and activate one unit. Returns success and summary lines.
@@ -351,32 +357,92 @@ fn deploy(
         let ok = deploy_app(activator.as_ref(), &job.unit, &path, policy, &mut lines)?;
         return Ok((ok, lines));
     }
-    if !is_guarded(&job.unit) {
-        let previous = activator.current(&job.unit)?;
-        let report = activator.activate(&job.unit, &path)?;
-        lines.push(format!("previous  {}", show(previous.as_ref())));
-        lines.push(format!(
-            "result    activated in {:.1}s (no connectivity guard for {} units yet)",
-            report.elapsed.as_secs_f64(),
-            job.unit.kind()
-        ));
-        return Ok((true, lines));
-    }
+    let kind = guard_kind(job);
+    // Nothing to roll back to (a first home-manager generation): no guard.
+    let first = kind.is_some() && activator.current(&job.unit)?.is_none();
+    let Some(kind) = kind.filter(|_| !first) else {
+        let ok = deploy_unguarded(activator.as_ref(), &job.unit, &path, policy, &mut lines)?;
+        return Ok((ok, lines));
+    };
 
     let opts = GuardOptions {
         name: guard_name(),
+        kind,
         window,
         retry: Duration::from_secs(2),
+        settle: HEALTH_SETTLE,
         rollback_on_failure: policy.rollback == RollbackPolicy::OnFailure,
     };
     lines.push(format!(
-        "guard     {}.timer, {}s window",
+        "guard     {} ({kind:?}), {}s window",
         opts.name,
         window.as_secs()
     ));
     let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
-    let ok = summarize(&outcome, &mut lines);
+    let mut ok = summarize(&outcome, &mut lines);
+    // §13.6 step 5: an unhealthy generation is rolled back like a failed one.
+    if let Outcome::Activated {
+        previous,
+        health: Health::Unhealthy(_),
+        ..
+    } = &outcome
+    {
+        ok = false;
+        lines.push(rollback_unhealthy(
+            activator.as_ref(),
+            &job.unit,
+            previous,
+            policy,
+        )?);
+    }
     Ok((ok, lines))
+}
+
+/// After an unhealthy activation: back to `previous` unless the policy
+/// says to leave it. Returns the summary line.
+fn rollback_unhealthy(
+    activator: &dyn Activator,
+    unit: &Unit,
+    previous: &StorePath,
+    policy: &Policy,
+) -> Result<String> {
+    if policy.rollback != RollbackPolicy::OnFailure {
+        return Ok("rollback  none (policy rollback = never)".into());
+    }
+    activator.rollback(unit, previous)?;
+    Ok(format!("rollback  ROLLED BACK to {previous} (unhealthy)"))
+}
+
+/// Activate without a guard (agent units, first home-manager generations),
+/// verify, and roll back an unhealthy result.
+fn deploy_unguarded(
+    activator: &dyn Activator,
+    unit: &Unit,
+    path: &StorePath,
+    policy: &Policy,
+    lines: &mut Vec<String>,
+) -> Result<bool> {
+    let previous = activator.current(unit)?;
+    let report = activator.activate(unit, path)?;
+    lines.push(format!("previous  {}", show(previous.as_ref())));
+    lines.push(format!(
+        "result    activated in {:.1}s (unguarded)",
+        report.elapsed.as_secs_f64()
+    ));
+    match activator.verify(unit)? {
+        Health::Healthy => {
+            lines.push("health    ok".into());
+            Ok(true)
+        }
+        Health::Unhealthy(why) => {
+            lines.push(format!("health    FAILED: {why}"));
+            match &previous {
+                Some(prev) => lines.push(rollback_unhealthy(activator, unit, prev, policy)?),
+                None => lines.push("rollback  none (no previous generation)".into()),
+            }
+            Ok(false)
+        }
+    }
 }
 
 /// Activate an app, verify its health, roll back on failure (as the agent
@@ -436,9 +502,9 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             ));
             lines.push(match health {
                 Health::Healthy => "health    running".into(),
-                Health::Unhealthy(why) => format!("health    warning: {why}"),
+                Health::Unhealthy(why) => format!("health    FAILED: {why}"),
             });
-            true
+            *health == Health::Healthy
         }
         Outcome::Failed {
             previous,
@@ -502,6 +568,7 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
     let steps = match &job.unit.spec {
         UnitSpec::Nixos { .. } => Nixos::activate_commands(&path),
         UnitSpec::Darwin {} => Darwin::activate_commands(&path),
+        UnitSpec::Agent {} => AgentUnit::activate_commands(&path, job.darwin, true),
         // The full sequence depends on both generations' meta.json; show
         // the profile step (App::activate_commands has the rest).
         UnitSpec::App { .. } => vec![vec![
@@ -513,14 +580,11 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
         ]],
         _ => HomeManager::activate_commands(&path),
     };
-    if is_guarded(&job.unit) {
-        remote.push(Guard::arm_command("jacquard-guard-N", &current, window));
+    if let Some(kind) = guard_kind(job) {
+        let name = "jacquard-guard-N";
+        remote.push(Guard::arm_command(kind, &job.unit, name, &current, window)?);
         remote.extend(steps);
-        remote.push(vec![
-            "systemctl".into(),
-            "stop".into(),
-            "jacquard-guard-N.timer".into(),
-        ]);
+        remote.push(Guard::disarm_command_for(kind, name));
     } else {
         remote.extend(steps);
     }

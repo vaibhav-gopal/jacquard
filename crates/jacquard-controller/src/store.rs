@@ -10,7 +10,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
-use jacquard_api::{Desired, Event, MachineDesired, MachineState, ReleaseInfo, Report, Status};
+use jacquard_api::{
+    Desired, Event, Latest as LatestDesired, MachineDesired, MachineState, ReleaseInfo, Report,
+    Status,
+};
 use jacquard_plan::Plan;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -46,6 +49,11 @@ CREATE TABLE IF NOT EXISTS events (
   target TEXT NOT NULL,
   outcome TEXT NOT NULL,
   detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waiting (
+  machine TEXT PRIMARY KEY,
+  system TEXT NOT NULL,
+  since INTEGER NOT NULL
 );
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
   BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
@@ -112,6 +120,30 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// Machines waiting for their system's builder (a partial release):
+    /// machine → system.
+    pub fn waiting(&self) -> Result<IndexMap<String, String>, Error> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT machine, system FROM waiting ORDER BY machine")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Replace the set of waiting machines.
+    pub fn set_waiting(&mut self, waiting: &IndexMap<String, String>) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM waiting", [])?;
+        for (machine, system) in waiting {
+            tx.execute(
+                "INSERT INTO waiting (machine, system, since) VALUES (?1, ?2, ?3)",
+                params![machine, system, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// The newest release with its plan and desired state.
@@ -283,7 +315,20 @@ impl Store {
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let latest = self.latest()?.map(|l| LatestDesired {
+            release: l.id,
+            addresses: l
+                .machines
+                .keys()
+                .map(|m| {
+                    let address = l.plan.machines.get(m).map_or(m, |p| &p.address);
+                    (m.clone(), address.clone())
+                })
+                .collect(),
+            machines: l.machines,
+        });
         Ok(Status {
+            latest,
             releases,
             machines,
             events,
@@ -369,12 +414,25 @@ pub(crate) mod tests {
         })
         .unwrap();
         let st = s.status().unwrap();
+        let latest = st.latest.as_ref().unwrap();
+        assert_eq!(latest.release, r2);
+        assert_eq!(latest.machines["box"], desired("/nix/store/b"));
+        assert_eq!(latest.addresses["box"], "box");
         assert_eq!(st.releases.len(), 2);
         assert_eq!(st.machines[0].release, r2);
         assert!(st.machines[0].healthy);
         assert_eq!(st.events[0].kind, "report");
         assert_eq!(st.events[0].detail, "system=activated");
         assert_eq!(st.events[1].kind, "release");
+
+        // Partial releases: who waits for a builder.
+        assert!(s.waiting().unwrap().is_empty());
+        let mut w = IndexMap::new();
+        w.insert("pi".to_owned(), "aarch64-linux".to_owned());
+        s.set_waiting(&w).unwrap();
+        assert_eq!(s.waiting().unwrap(), w);
+        s.set_waiting(&IndexMap::new()).unwrap();
+        assert!(s.waiting().unwrap().is_empty());
 
         // The audit log is append-only.
         assert!(s.conn().execute("DELETE FROM events", []).is_err());

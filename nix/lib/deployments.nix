@@ -7,7 +7,10 @@
 #   placement.toml   [tailnet] domain; [apps.<key>] source, app, machine,
 #                    runtime, policy, routes.<r> = { expose, host, via },
 #                    needs.<n> = { secret } | { app }
-#   machines.toml    optional: [machines.<m>] system, hostKey, capabilities
+#   machines.toml    optional: [machines.<m>] system, hostKey, capabilities;
+#                    [builders] "<system>" = "<builder>" (e.g. "local",
+#                    "ssh-ng://vgkraken"): when present, every placed app's
+#                    machine system needs an entry (DESIGN.md §4.2, §13.4)
 #   apps/<name>.nix  third-party manifests (packages from inputs.nixpkgs)
 #   secrets/*.age    secrets encrypted to the machines' host keys
 #   jacquard.lock    assigned ports (written by `jacquard check --fix-lock`;
@@ -76,6 +79,7 @@ let
   nixpkgs = inputs.nixpkgs or (throw "jacquard: the deployments flake needs a `nixpkgs` input");
   facts = m: (machinesToml.machines or { }).${m} or { };
   systemOf = m: (facts m).system or "x86_64-linux";
+  builders = machinesToml.builders or null;
 
   instance =
     key:
@@ -294,6 +298,9 @@ let
       !(elem (i.p.policy or "auto") [ "auto" "approve" "manual" ])
     ) "${at}.policy: expected auto, approve or manual"
     ++ optional (!(elem i.os m.platforms)) "${at}: ${i.name} doesn't support ${i.os} (platforms: ${showList m.platforms})"
+    ++ optional (
+      builders != null && !(builders ? ${i.system})
+    ) "${at}: ${i.machine} is ${i.system}, and machines.toml [builders] has no builder for it (builders: ${showList (attrNames builders)})"
     ++ concatMap (
       pn:
       let

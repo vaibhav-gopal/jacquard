@@ -7,15 +7,18 @@
 #   JACQUARD_EVAL_OVERRIDES  JSON overrides for machinesFromFlake ("" = none)
 #   JACQUARD_EVAL_MACHINE    "" → list machine names; else that machine
 #   JACQUARD_EVAL_LAYERED    "1" → compose jacquard.nixosModules.layer onto
-#                            nixos system units (unset = as in the source)
+#                            nixos system units, and give darwin/standalone
+#                            machines an `agent` unit (unset = as in the source)
 let
   env = builtins.getEnv;
   jacquard = builtins.getFlake (env "JACQUARD_EVAL_LIB_FLAKE");
   overrides = env "JACQUARD_EVAL_OVERRIDES";
+  layered = env "JACQUARD_EVAL_LAYERED" == "1";
   machines = jacquard.lib.machinesFromFlake {
     flake = builtins.getFlake (env "JACQUARD_EVAL_MACHINES");
     overrides = if overrides == "" then { } else builtins.fromJSON overrides;
-    layer = if env "JACQUARD_EVAL_LAYERED" == "1" then jacquard.nixosModules.layer else null;
+    layer = if layered then jacquard.nixosModules.layer else null;
+    agentPackages = if layered then jacquard.packages else null;
   };
   machine = env "JACQUARD_EVAL_MACHINE";
 in

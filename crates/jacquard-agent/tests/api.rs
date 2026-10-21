@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use indexmap::IndexMap;
 use jacquard_agent::Client;
 use jacquard_api::{Report, UnitOutcome, UnitReport};
 use jacquard_controller::server::{Context, spawn};
@@ -39,9 +38,8 @@ fn long_poll_report_and_identity() {
 
     // Two releases while "offline": only the newest is delivered.
     for p in ["/nix/store/aaa-system", "/nix/store/bbb-system"] {
-        let mut paths = IndexMap::new();
-        paths.insert("box".to_owned(), p.to_owned());
-        release::manual_release(&mut store, &paths).unwrap();
+        let entry = ("box".to_owned(), "system".to_owned(), p.to_owned());
+        release::manual_release(&mut store, &[entry]).unwrap();
     }
     let d = client
         .desired(None, Duration::from_secs(1))
@@ -62,9 +60,8 @@ fn long_poll_report_and_identity() {
         std::thread::spawn(move || client.desired(Some(2), Duration::from_secs(5)))
     };
     std::thread::sleep(Duration::from_millis(600));
-    let mut paths = IndexMap::new();
-    paths.insert("box".to_owned(), "/nix/store/ccc-system".to_owned());
-    release::manual_release(&mut store, &paths).unwrap();
+    let entry = release::parse_manual("box=/nix/store/ccc-system").unwrap();
+    release::manual_release(&mut store, &[entry]).unwrap();
     let woke = waiter.join().unwrap().unwrap().unwrap();
     assert_eq!(woke.release, 3);
 
@@ -83,7 +80,8 @@ fn long_poll_report_and_identity() {
             log: String::new(),
         })
         .unwrap();
-    let status = store.status().unwrap();
+    let status = client.status().unwrap();
+    assert_eq!(status.latest.as_ref().map(|l| l.release), Some(3));
     assert_eq!(status.machines[0].machine, "box");
     assert_eq!(status.machines[0].release, 3);
 

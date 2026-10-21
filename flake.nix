@@ -57,6 +57,8 @@
             commonArgs
             // {
               inherit cargoArtifacts;
+              # jacquard-git's tests drive git on temporary repos.
+              nativeCheckInputs = [ pkgs.git ];
               JACQUARD_FLAKE = "path:${libFlake}";
               meta.mainProgram = "jacquard";
             }
@@ -126,12 +128,19 @@
             inherit (j) jacquard;
             layer = ./nix/modules/layer.nix;
           };
-          # Controller + agent: releases converge, guard rollback, offline catch-up.
+          # Controller + agent: releases converge (system and app units), guard
+          # rollback, offline catch-up, drift and a missing layer.
           pull-deploy = import ./nix/tests/pull-deploy.nix {
             inherit pkgs;
             inherit (j) jacquard;
             layer = ./nix/modules/layer.nix;
             controller = ./nix/modules/controller.nix;
+            jacquardLib = self.lib;
+          };
+          # `jacquard plan` on a dotfiles-layout machine source (path: subflakes).
+          dotfiles-plan = import ./nix/tests/dotfiles-plan.nix {
+            inherit pkgs nixpkgs;
+            inherit (j) jacquard;
           };
           # The example app as an `app` unit: hardened, state, secret, health,
           # ingress, rollback.

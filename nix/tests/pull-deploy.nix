@@ -13,15 +13,40 @@
 # 2. A release converges: realised from the cache, switched, reported healthy.
 # 3. A release that cuts the agent off from the controller is rolled back by
 #    the connectivity guard, and reported as such once connectivity is back.
-# 4. Offline convergence: two releases while the agent is stopped; it
+# 4. An `app:<name>` unit in a release: realised from the cache, activated
+#    by the agent (secret, health, ingress), alongside the unchanged system.
+# 5. Offline convergence: two releases while the agent is stopped; it
 #    applies only the newest.
+# 6. `jacquard drift`: in sync after converging; after a switch that drops
+#    the layer (like a plain `nixos-rebuild switch` from dotfiles) it flags
+#    the system drift and the missing layer.
 {
   pkgs,
   jacquard,
   layer,
   controller,
+  jacquardLib,
 }:
 let
+  inherit (pkgs) lib;
+  keys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
+  # The example app (as in app-deploy.nix), rendered by mkDeployments.
+  nixpkgs = {
+    inherit lib;
+    legacyPackages.x86_64-linux = pkgs;
+  };
+  helloFlake = (import ../../examples/hello-app/flake.nix).outputs { inherit nixpkgs; };
+  hello =
+    (jacquardLib.mkDeployments {
+      inputs = {
+        inherit nixpkgs;
+        hello = helloFlake;
+      };
+      root = ../../examples/deployments;
+    }).apps.hello.package;
+  fakeTailscale = pkgs.writeShellScriptBin "tailscale" ''
+    echo "$*" >> /var/log/fake-tailscale.log
+  '';
   guardWindow = 45;
   # Test-only key pair (the one nixpkgs' harmonia test uses).
   secretKey = pkgs.writeText "cache-key" "cache.example.com-1:9FhO0w+7HjZrhvmzT1VlAZw4OSAlFGTgC24Seg3tmPl4gZBdwZClzTTHr9cVzJpwsRSYLTu7hEAQe3ljy92CWg==";
@@ -61,6 +86,14 @@ pkgs.testers.runNixOSTest {
         system.switch.enable = true;
         boot.loader.grub.enable = false;
         environment.etc."jacquard-test".text = lib.mkDefault "v1";
+        # The example secret is encrypted to the NixOS test host key.
+        environment.etc."ssh/ssh_host_ed25519_key" = {
+          source = keys.snakeOilEd25519PrivateKey;
+          mode = "0600";
+        };
+        # App ingress runs `tailscale serve`: record it instead.
+        systemd.services.jacquard-agent.path = [ fakeTailscale ];
+        environment.systemPackages = [ pkgs.curl ];
         services.jacquard = {
           package = jacquard;
           agent = {
@@ -89,6 +122,11 @@ pkgs.testers.runNixOSTest {
           };
           jacquardV3 = variant "v3" { };
           jacquardV4 = variant "v4" { };
+          # What a plain `nixos-rebuild switch` from the machine source
+          # leaves: no agent unit (masked here, which drift treats as gone).
+          jacquardNoLayer = variant "v4" {
+            systemd.services.jacquard-agent.enable = lib.mkForce false;
+          };
         };
       };
 
@@ -119,6 +157,7 @@ pkgs.testers.runNixOSTest {
           a.jacquardV3
           a.jacquardV4
           pkgs.hello
+          hello
         ];
       };
   };
@@ -175,10 +214,23 @@ pkgs.testers.runNixOSTest {
           agent.succeed("grep -qx v2 /etc/jacquard-test")
           assert machine_status() == f"[{rel},false]", machine_status()
           controller.succeed(
-              status_cmd + f" | jq -e '.events[] | select(.kind == \"report\" and .target == \"{rel}\") | select(.detail == \"system=rolled-back\")'"
+              status_cmd + f" | jq -e '.events[] | select(.kind == \"report\" and .target == \"{rel}\") | select(.detail | startswith(\"system=rolled-back\"))'"
           )
           agent.succeed("journalctl -b | grep -q 'Jacquard connectivity guard'")
           agent.succeed("curl -sf http://controller:7840/api/v1/ping")
+
+      with subtest("a release delivers an app unit next to the unchanged system"):
+          out = controller.succeed("jacquard controller release --store-path 'agent:app:hello=${hello}'")
+          rel = int(out.split()[-1])
+          wait_report(rel, 300)
+          assert machine_status() == f"[{rel},true]", machine_status()
+          controller.succeed(
+              status_cmd + f" | jq -e '.events[] | select(.kind == \"report\" and .target == \"{rel}\") | select(.detail == \"system=unchanged app:hello=activated\")'"
+          )
+          assert agent.succeed("readlink -e /nix/var/nix/profiles/jacquard/apps/hello").strip() == "${hello}"
+          agent.wait_until_succeeds("curl -fsS http://127.0.0.1:41000/healthz", timeout=60)
+          assert agent.succeed("curl -fsS http://127.0.0.1:41000/").startswith("Hello from hello@demo v1")
+          agent.succeed("grep -q 'serve --bg --service=svc:hello' /var/log/fake-tailscale.log")
 
       with subtest("an agent that was offline goes straight to the latest release"):
           agent.succeed("systemctl stop jacquard-agent.service")
@@ -192,5 +244,24 @@ pkgs.testers.runNixOSTest {
           controller.fail(
               status_cmd + f" | jq -e '.events[] | select(.kind == \"report\" and .target == \"{r3}\")'"
           )
+
+      drift = "jacquard drift agent --controller http://controller:7840 --local"
+
+      with subtest("drift: everything in sync"):
+          out = agent.succeed(drift)
+          print(out)
+          assert "system         in sync   ${b.jacquardV4}" in out, out
+          assert "app:hello      in sync   ${hello}" in out, out
+          assert "layer          present" in out, out
+
+      with subtest("drift: a switch without the layer is flagged"):
+          agent.succeed("${b.jacquardNoLayer}/bin/switch-to-configuration test")
+          status, out = agent.execute(drift)
+          print(out)
+          assert status == 2, status
+          assert "system         DRIFT" in out, out
+          assert "active  ${b.jacquardNoLayer}" in out, out
+          assert "layer          MISSING" in out, out
+          assert "app:hello      in sync" in out, out
     '';
 }
