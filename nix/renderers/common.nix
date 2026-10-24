@@ -113,8 +113,19 @@ rec {
       exec "$@"
     '';
 
-  # The resolved health check (plan schema: { http | tcp | command }) and
-  # the probe argv the activator runs for it.
+  # Seconds a process has to become healthy after a start, when its
+  # manifest doesn't say.
+  defaultGrace = 60;
+
+  # meta.json's `healthGrace` and `healthFirstGrace`: the longest of the
+  # app's checks (a first start may download or migrate for longer).
+  graces = checks: {
+    healthGrace = lib.foldl' lib.max defaultGrace (map (c: c.grace) checks);
+    healthFirstGrace = lib.foldl' lib.max defaultGrace (map (c: c.firstGrace) checks);
+  };
+
+  # The resolved health check (plan schema: { http | tcp | command }), the
+  # probe argv the activator runs for it, and its grace periods.
   health =
     {
       pkgs,
@@ -125,11 +136,19 @@ rec {
     }:
     let
       h = proc.health;
+      grace = h.grace or defaultGrace;
+      timing = {
+        inherit grace;
+        firstGrace = h.firstGrace or grace;
+      };
     in
     if h == null then
       null
-    else if h ? http then
-      rec {
+    else
+      timing
+      // (
+        if h ? http then
+          rec {
         check.http = "http://${host}:${toString (port h.endpoint)}${h.http}";
         probe = [
           "${pkgs.curl}/bin/curl"
@@ -157,7 +176,8 @@ rec {
       rec {
         check.command = map (manifest.resolveString proc.tbl) h.command;
         probe = commandPrefix ++ check.command;
-      };
+      }
+      );
 
   # Calendar names → launchd StartCalendarInterval.
   calendar = {

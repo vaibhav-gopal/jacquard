@@ -161,6 +161,10 @@ let
       "app.name" = ctx.app;
       "machine.name" = ctx.machine;
     }
+    # Declared parameters: the placement's value, else the default.
+    // lib.mapAttrs' (
+      n: d: lib.nameValuePair "param.${n}" ((ctx.params or { }).${n} or d.default)
+    ) (manifest.params or { })
     // optionalAttrs ((manifest.state or null) != null) { state = ctx.stateDir; }
     // concatMapAttrs (e: _: endpoint e) (p.listen or { })
     // concatMapAttrs need (manifest.needs or { })
@@ -275,20 +279,34 @@ let
           [ "${path}: endpoint `${e}` is not an http endpoint" ]
         else
           [ ];
+      # Seconds to become healthy after a start, and after the first start
+      # on a machine (a download or a migration may take longer).
+      timing = [
+        "grace"
+        "firstGrace"
+      ];
+      graceErrors = concatMap (
+        k:
+        optional (
+          h ? ${k} && !(builtins.isInt h.${k} && h.${k} > 0)
+        ) "${path}.${k}: expected a positive number of seconds"
+      ) timing;
     in
     if h == null then
       [ ]
     else if !(isAttrs h) then
       [ "${path}: expected { http; endpoint; }, { tcp; } or { command; }" ]
     else if h ? http then
-      unknownKeys path [ "http" "endpoint" ] h
+      unknownKeys path ([ "http" "endpoint" ] ++ timing) h
       ++ optional (!(isString h.http && lib.hasPrefix "/" h.http)) "${path}.http: expected a path starting with /"
       ++ endpointOk (h.endpoint or null) true
+      ++ graceErrors
     else if h ? tcp then
-      unknownKeys path [ "tcp" ] h ++ endpointOk h.tcp false
+      unknownKeys path ([ "tcp" ] ++ timing) h ++ endpointOk h.tcp false ++ graceErrors
     else if h ? command then
-      unknownKeys path [ "command" ] h
+      unknownKeys path ([ "command" ] ++ timing) h
       ++ optional (!(isStrList h.command && h.command != [ ])) "${path}.command: expected a non-empty list of strings"
+      ++ graceErrors
     else
       [ "${path}: expected { http; endpoint; }, { tcp; } or { command; }" ];
 
@@ -479,6 +497,32 @@ let
       ) "${path}.prefix: expected \"supported\" or \"root-only\""
       ++ optional (!isBool (v.websockets or false)) "${path}.websockets: expected a boolean";
 
+  # `params.<n> = { default; description?; }`: what placement may set per
+  # machine (manyhands' graft 01a10e59-e49c), used as {param.<n>}. The
+  # manifest owns which values vary; placement only picks them.
+  paramErrors =
+    params:
+    if !(isAttrs params) then
+      [ "params: expected an attribute set" ]
+    else
+      concatLists (
+        mapAttrsToList (
+          n: d:
+          let
+            path = "params.${n}";
+          in
+          optional (!validEnvName n) "${path}: invalid name (expected [A-Za-z_][A-Za-z0-9_]*)"
+          ++ (
+            if !(isAttrs d) then
+              [ "${path}: expected { default; description?; }" ]
+            else
+              unknownKeys path [ "default" "description" ] d
+              ++ optional (!isString (d.default or null)) "${path}.default: expected a string"
+              ++ optional (d ? description && !isString d.description) "${path}.description: expected a string"
+          )
+        ) params
+      );
+
   validate =
     name: m:
     let
@@ -499,11 +543,13 @@ let
           "description"
           "processes"
           "needs"
+          "params"
           "state"
           "routes"
           "platforms"
           "compose"
         ] m
+        ++ paramErrors (m.params or { })
         ++ optional ((m.schema or null) != schemaVersion) "schema: expected ${toString schemaVersion}"
         ++ optional (m ? description && !isString m.description) "description: expected a string"
         ++ (

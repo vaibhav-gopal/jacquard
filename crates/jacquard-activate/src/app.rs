@@ -36,7 +36,8 @@ pub const SECRETS_DIR: &str = "/run/jacquard/secrets";
 pub const HOST_KEY: &str = "/etc/ssh/ssh_host_ed25519_key";
 /// The layer's app host, which links units into `/run/systemd/system`.
 pub const APPHOST: &str = "jacquard-apphost.service";
-/// How long health probes may take to pass after a (re)start.
+/// How long health probes may take to pass after a (re)start, when the
+/// app's `meta.json` doesn't say (its manifest's `health.grace`).
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `meta.json` of a rendered app (the fields the activator reads).
@@ -60,6 +61,12 @@ pub struct Meta {
     /// Health probes, as argv.
     #[serde(default)]
     pub probes: Vec<Vec<String>>,
+    /// Seconds the probes may take to pass after a start.
+    #[serde(default)]
+    pub health_grace: Option<u64>,
+    /// The same after the app's first start on this machine.
+    #[serde(default)]
+    pub health_first_grace: Option<u64>,
     /// Desired ingress.
     #[serde(default)]
     pub ingress: Vec<IngressRoute>,
@@ -215,7 +222,8 @@ pub struct App<'a> {
     exec: &'a dyn Executor,
     timeout: Duration,
     ingress: Box<dyn Ingress + 'a>,
-    health_timeout: Duration,
+    /// Overrides the app's own grace (tests).
+    health_timeout: Option<Duration>,
     probe_interval: Duration,
 }
 
@@ -226,7 +234,7 @@ impl<'a> App<'a> {
             exec,
             timeout,
             ingress: Box::new(TailscaleServe::new(exec, timeout)),
-            health_timeout: HEALTH_TIMEOUT,
+            health_timeout: None,
             probe_interval: Duration::from_secs(1),
         }
     }
@@ -237,11 +245,36 @@ impl<'a> App<'a> {
         self
     }
 
-    /// How long probes may take, and how often they are retried.
+    /// How long probes may take (instead of the app's own grace), and how
+    /// often they are retried.
     pub fn with_health_timeout(mut self, timeout: Duration, interval: Duration) -> Self {
-        self.health_timeout = timeout;
+        self.health_timeout = Some(timeout);
         self.probe_interval = interval;
         self
+    }
+
+    /// How long `app`'s probes may take: its `healthFirstGrace` when the
+    /// profile has a single generation (the first start on this machine),
+    /// else its `healthGrace` ([`HEALTH_TIMEOUT`] when neither is set).
+    fn grace(&self, app: &str, meta: &Meta) -> Result<Duration, ActivateError> {
+        if let Some(t) = self.health_timeout {
+            return Ok(t);
+        }
+        let grace = meta.health_grace.map(Duration::from_secs);
+        let first = meta.health_first_grace.map(Duration::from_secs);
+        let Some(first) = first.filter(|f| Some(*f) != grace) else {
+            return Ok(grace.unwrap_or(HEALTH_TIMEOUT));
+        };
+        let out = self.exec.run(
+            &argv(&["nix-env", "-p", &Self::profile(app), "--list-generations"]),
+            self.timeout,
+        )?;
+        let generations = out.stdout.lines().filter(|l| !l.trim().is_empty()).count();
+        Ok(if out.success() && generations <= 1 {
+            first
+        } else {
+            grace.unwrap_or(HEALTH_TIMEOUT)
+        })
     }
 
     /// The app's name from its unit id (`app:<name>`).
@@ -362,8 +395,8 @@ impl<'a> App<'a> {
         self.apply(unit, &now, previous.as_ref(), Profile::Moved)
     }
 
-    fn probe(&self, cmd: &[String]) -> Result<Option<String>, ActivateError> {
-        let deadline = Instant::now() + self.health_timeout;
+    fn probe(&self, cmd: &[String], grace: Duration) -> Result<Option<String>, ActivateError> {
+        let deadline = Instant::now() + grace;
         loop {
             let out = self.exec.run(cmd, self.timeout)?;
             if out.success() {
@@ -413,8 +446,13 @@ impl Activator for App<'_> {
             return Ok(Health::Unhealthy(format!("{} is not installed", unit.id)));
         };
         let meta = self.meta(&path)?;
+        let grace = if meta.probes.is_empty() {
+            Duration::ZERO
+        } else {
+            self.grace(Self::name(unit)?, &meta)?
+        };
         for probe in &meta.probes {
-            if let Some(why) = self.probe(probe)? {
+            if let Some(why) = self.probe(probe, grace)? {
                 return Ok(Health::Unhealthy(why));
             }
         }
@@ -617,6 +655,59 @@ mod tests {
         assert!(
             matches!(&health, Health::Unhealthy(w) if w.contains("404")),
             "{health:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_start_gets_the_first_grace() {
+        let with = |grace: Option<u64>, first: Option<u64>| Meta {
+            app: "hello".into(),
+            probes: vec![vec!["/bin/true".into()]],
+            health_grace: grace,
+            health_first_grace: first,
+            ..Meta::default()
+        };
+        let generations = |n: usize| {
+            Fake::new(move |a| match a[0].as_str() {
+                "nix-env" => ok(&"   1   2026-10-23 10:00:00\n".repeat(n)),
+                _ => ok(""),
+            })
+        };
+        let secs = Duration::from_secs;
+        // One generation: the first start on this machine.
+        let fake = generations(1);
+        let a = App::new(&fake, secs(5));
+        assert_eq!(
+            a.grace("hello", &with(Some(120), Some(3600))).unwrap(),
+            secs(3600)
+        );
+        assert!(
+            fake.lines()[0].ends_with("--list-generations"),
+            "{:?}",
+            fake.lines()
+        );
+        // Later starts get the ordinary grace.
+        let fake = generations(3);
+        let a = App::new(&fake, secs(5));
+        assert_eq!(
+            a.grace("hello", &with(Some(120), Some(3600))).unwrap(),
+            secs(120)
+        );
+        // Without a separate first grace the profile isn't asked; without
+        // either, the default.
+        let fake = generations(1);
+        let a = App::new(&fake, secs(5));
+        assert_eq!(
+            a.grace("hello", &with(Some(120), Some(120))).unwrap(),
+            secs(120)
+        );
+        assert_eq!(a.grace("hello", &with(None, None)).unwrap(), HEALTH_TIMEOUT);
+        assert!(fake.lines().is_empty());
+        // meta.json carries them as camelCase.
+        let m = Meta::parse(r#"{"app":"x","healthGrace":30,"healthFirstGrace":900}"#).unwrap();
+        assert_eq!(
+            (m.health_grace, m.health_first_grace),
+            (Some(30), Some(900))
         );
     }
 

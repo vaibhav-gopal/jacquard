@@ -55,6 +55,17 @@ let
 
   homeUnitId = h: if h.user == null then "home" else "home:${h.user}";
 
+  # The machine names a machine source defines, without evaluating any
+  # configuration: its system configurations and the hosts of its home
+  # configurations (`jacquard check --machines`).
+  machineNames =
+    flake:
+    unique (
+      attrNames (flake.nixosConfigurations or { })
+      ++ attrNames (flake.darwinConfigurations or { })
+      ++ map (n: (parseHomeName n).host) (attrNames (flake.homeConfigurations or { }))
+    );
+
   overrideKeys = [
     "address"
     "exclude"
@@ -211,5 +222,5 @@ let
       filterAttrs (n: _: !(excluded n)) all;
 in
 {
-  inherit machinesFromFlake parseHomeName;
+  inherit machinesFromFlake machineNames parseHomeName;
 }

@@ -97,6 +97,19 @@ let
       expected = 2;
     };
 
+    # Names only, without evaluating a configuration: the embedded homes
+    # throw when evaluated, and `pi` comes from `pi` and `root@pi`.
+    machine_names_evaluate_nothing = {
+      expr = jacquardLib.machineNames flake;
+      expected = [
+        "box"
+        "nowsl"
+        "wsl"
+        "mac"
+        "pi"
+      ];
+    };
+
     lists_every_machine = {
       expr = builtins.attrNames machines;
       expected = [

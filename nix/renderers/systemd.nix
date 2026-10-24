@@ -66,9 +66,26 @@ let
     "SystemCallFilter=@system-service"
   ];
 
+  # What a hardened native unit needs to reach each device (manyhands'
+  # graft 01a10e59-e48c): the device nodes, and the groups that own them
+  # (the unit's dynamic user is in none). A path missing on a machine is
+  # skipped by systemd, so one list serves every platform:
+  #   - gpu: DRM (/dev/dri/card*, renderD*: Vulkan, VA-API), AMD compute
+  #     (/dev/kfd: ROCm) and WSL's GPU paravirtualization (/dev/dxg: CUDA,
+  #     D3D12 on NixOS-WSL). Driver libraries are the machine's
+  #     (/run/opengl-driver on NixOS, /usr/lib/wsl/lib on WSL), readable
+  #     under ProtectSystem=strict.
   deviceAllow = {
-    kvm = [ "DeviceAllow=/dev/kvm rw" ];
-    gpu = [ "DeviceAllow=char-drm rw" ];
+    kvm = [
+      "DeviceAllow=/dev/kvm rw"
+      "SupplementaryGroups=kvm"
+    ];
+    gpu = [
+      "DeviceAllow=char-drm rw"
+      "DeviceAllow=/dev/kfd rw"
+      "DeviceAllow=/dev/dxg rw"
+      "SupplementaryGroups=render video"
+    ];
   };
 
   text = lines: concatStringsSep "\n" lines + "\n";
@@ -375,7 +392,8 @@ in
         age = if secrets == [ ] then null else "${pkgs.age}/bin/age";
         health = map (c: c.check) checks;
         probes = map (c: c.probe) checks;
-      };
+      }
+      // common.graces checks;
     in
     {
       inherit units meta;

@@ -30,6 +30,22 @@ let
     root = ../../examples/deployments;
   };
   helloApp = hello.apps.hello;
+  # The same app with a start-up grace (a first start that downloads).
+  helloSlow =
+    (jacquardLib.mkDeployments {
+      inputs = {
+        nixpkgs = fakeNixpkgs;
+        hello = helloFlake // {
+          jacquardApps.hello = lib.recursiveUpdate helloFlake.jacquardApps.hello {
+            processes.web.health = {
+              grace = 120;
+              firstGrace = 3600;
+            };
+          };
+        };
+      };
+      root = ../../examples/deployments;
+    }).apps.hello;
 
   # Manifest schema errors.
   errorsOf = jacquardLib.validateManifest "t";
@@ -258,6 +274,23 @@ let
             http = "h";
             endpoint = "http";
           };
+        });
+        healthGrace = rejects "health.grace: expected a positive number of seconds" (edit {
+          processes.p.health = {
+            tcp = "http";
+            grace = 0;
+          };
+        });
+        healthFirstGrace = rejects "health.firstGrace: expected a positive number of seconds" (edit {
+          processes.p.health = {
+            tcp = "http";
+            firstGrace = "1h";
+          };
+        });
+        paramDefault = rejects "params.ctx.default: expected a string" (edit { params.ctx.default = 4096; });
+        paramName = rejects "params.n-1: invalid name" (edit { params."n-1".default = "x"; });
+        paramUnknownPlaceholder = rejects "unknown placeholder {param.ctx}" (edit {
+          processes.p.env.CTX = "{param.ctx}";
         });
         schedule = rejects "schedule: expected null or one of" (edit { processes.p.schedule = "often"; });
         scheduledListens = rejects "a scheduled process can't listen" (edit { processes.p.schedule = "daily"; });
@@ -713,6 +746,79 @@ let
       '';
     };
 
+    # Placement sets a declared param per machine (manyhands' graft
+    # 01a10e59-e49c); the default applies otherwise; undeclared ones fail.
+    params = {
+      expr =
+        let
+          tuned = helloFlake // {
+            jacquardApps.hello = lib.recursiveUpdate helloFlake.jacquardApps.hello {
+              params.style = {
+                default = "plain";
+                description = "How to greet";
+              };
+              processes.web.env.HELLO_STYLE = "{param.style}";
+            };
+          };
+          placementToml = builtins.fromTOML (builtins.readFile ../../examples/deployments/placement.toml);
+          deploy =
+            params:
+            jacquardLib.mkDeployments {
+              inputs = {
+                nixpkgs = fakeNixpkgs;
+                hello = tuned;
+              };
+              root = ../../examples/deployments;
+              overrides.placement = lib.recursiveUpdate placementToml {
+                apps.hello = lib.optionalAttrs (params != null) { inherit params; };
+              };
+            };
+          envOf = d: lineOf "Environment=\"HELLO_STYLE=" d.apps.hello.units."jacquard-app-hello-web.service";
+        in
+        {
+          set = envOf (deploy { style = "loud"; });
+          default = envOf (deploy null);
+          undeclared = anyInfix "the manifest declares no param `volume`" (deploy { volume = "11"; }).errors;
+          notString = anyInfix "params.style: expected a string" (deploy { style = 3; }).errors;
+        };
+      expected = {
+        set = ''Environment="HELLO_STYLE=loud"'';
+        default = ''Environment="HELLO_STYLE=plain"'';
+        undeclared = true;
+        notString = true;
+      };
+    };
+
+    # Placement names machines the machine source must define (vg-paradigms'
+    # graft 01a16a18-44a6; `jacquard check --machines`).
+    machine_names = {
+      expr = {
+        known = hello.machineErrors [
+          "demo"
+          "other"
+        ];
+        unknown = hello.machineErrors [ "other" ];
+      };
+      expected = {
+        known = [ ];
+        unknown = [
+          "placement apps.hello.machine: the machine source defines no machine `demo` (it has other)"
+        ];
+      };
+    };
+
+    health_grace_reaches_meta = {
+      expr = {
+        inherit (helloSlow.meta) healthGrace healthFirstGrace health;
+      };
+      expected = {
+        healthGrace = 120;
+        healthFirstGrace = 3600;
+        # The plan's health check stays { http } only.
+        health = [ { http = "http://127.0.0.1:41000/healthz"; } ];
+      };
+    };
+
     golden_meta = {
       expr = helloApp.meta;
       expected = {
@@ -742,6 +848,8 @@ let
             "http://127.0.0.1:41000/healthz"
           ]
         ];
+        healthGrace = 60;
+        healthFirstGrace = 60;
         routes = [
           {
             expose = "tailnet";
@@ -1160,9 +1268,26 @@ let
           };
           native = (needsWith kvm { }).apps.notes.units."jacquard-app-notes-web.service";
           inContainer = (needsWith kvm { placement = lib.recursiveUpdate needsPlacement { apps.notes.runtime = "container"; }; }).apps.notes.units."jacquard-app-notes-web.service";
+          # A machine that reports a GPU (manyhands' graft 01a10e59-e48c).
+          withGpu = lib.recursiveUpdate (builtins.fromTOML (builtins.readFile ./fixtures/needs/machines.toml)) {
+            machines.demo.capabilities = [ "gpu" ];
+          };
+          gpu =
+            (needsWith {
+              needs.card = {
+                type = "device";
+                device = "gpu";
+              };
+            } { machines = withGpu; }).apps.notes.units."jacquard-app-notes-web.service";
+          deviceLines =
+            unit:
+            lib.filter (
+              l: lib.hasPrefix "Device" l || lib.hasPrefix "SupplementaryGroups" l || l == "PrivateDevices=yes"
+            ) (lines unit);
         in
         {
-          native = lib.filter (l: lib.hasPrefix "Device" l || l == "PrivateDevices=yes") (lines native);
+          native = deviceLines native;
+          gpu = deviceLines gpu;
           container = lib.elem "--device=/dev/kvm" (words (lineOf "ExecStart=" inContainer));
           missing = anyInfix "demo doesn't report device `gpu`" (
             needsWith {
@@ -1177,6 +1302,14 @@ let
         native = [
           "DevicePolicy=closed"
           "DeviceAllow=/dev/kvm rw"
+          "SupplementaryGroups=kvm"
+        ];
+        gpu = [
+          "DevicePolicy=closed"
+          "DeviceAllow=char-drm rw"
+          "DeviceAllow=/dev/kfd rw"
+          "DeviceAllow=/dev/dxg rw"
+          "SupplementaryGroups=render video"
         ];
         container = true;
         missing = true;

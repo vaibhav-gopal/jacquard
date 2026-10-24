@@ -238,6 +238,30 @@ let
     user = pgName key;
   };
 
+  # Placement's values for the manifest's declared params (strings only;
+  # a name the manifest doesn't declare is an error, not ignored).
+  paramsOf = key: if isAttrs (insts.${key}.p.params or null) then insts.${key}.p.params else { };
+  paramErrors =
+    key:
+    let
+      i = insts.${key};
+      at = "placement apps.${key}.params";
+      declared = if isAttrs i.manifest then i.manifest.params or { } else { };
+      given = i.p.params or { };
+    in
+    if !(isAttrs given) then
+      [ "${at}: expected a table" ]
+    else
+      concatLists (
+        mapAttrsToList (
+          n: v:
+          optional (
+            !(declared ? ${n})
+          ) "${at}.${n}: the manifest declares no param `${n}` (declared: ${concatStringsSep ", " (attrNames declared)})"
+          ++ optional (!isString v) "${at}.${n}: expected a string"
+        ) given
+      );
+
   # Errors (DESIGN.md §4.2, §6, §9).
   appErrors =
     key:
@@ -256,7 +280,9 @@ let
         "policy"
         "routes"
         "needs"
+        "params"
       ] i.p
+      ++ paramErrors key
       ++ optional (
         !manifest.validName key || builtins.stringLength key > 22
       ) "${at}: invalid key (expected [a-z][a-z0-9-]*, at most 22 characters)"
@@ -552,6 +578,7 @@ let
           postgres = pgCtx key;
           routeUrl = routeUrl key;
           routePrefix = routePrefix key;
+          params = paramsOf key;
         };
         secrets = map (n: {
           name = n;
@@ -749,6 +776,29 @@ in
 
   # Postgres passwords `jacquard check --fix-lock` generates: encrypted to
   # the machine's host key, committed like any secret.
+  # Errors for machine names the machine source doesn't define (`names`,
+  # from jacquard.lib.machineNames): machine names are the machine source's
+  # (vg-paradigms' graft 01a16a18-44a6), placement only refers to them.
+  # Checked: placement's apps.<key>.machine and jacquard.toml's overrides.
+  machineErrors =
+    names:
+    let
+      toml = readToml (root + "/jacquard.toml");
+      named = unique (
+        map (k: {
+          name = insts.${k}.machine;
+          at = "placement apps.${k}.machine";
+        }) (filter (k: isString insts.${k}.machine) keys)
+        ++ map (m: {
+          name = m;
+          at = "jacquard.toml machines.${m}";
+        }) (attrNames (toml.machines or { }))
+      );
+    in
+    map (x: "${x.at}: the machine source defines no machine `${x.name}` (it has ${showList names})") (
+      filter (x: !(elem x.name names)) named
+    );
+
   generate = map (
     k:
     let

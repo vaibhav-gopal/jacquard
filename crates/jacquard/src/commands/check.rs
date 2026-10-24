@@ -2,6 +2,9 @@
 //! deployments repo (DESIGN.md §5.5, §6). Evaluates `nix/lib` (`checkApps`,
 //! `mkDeployments.errors`); no rule is re-implemented here.
 //!
+//! `--machines <FLAKEREF>` also checks that every machine the deployments
+//! repo names (placement, jacquard.toml) is one the machine source defines.
+//!
 //! `--fix-lock` first brings the deployments repo's `jacquard.lock` in
 //! line with its endpoints (new endpoints get the lowest free port;
 //! existing ones never change), then generates the secrets the repo asks
@@ -35,6 +38,11 @@ pub(crate) struct CheckArgs {
     /// Write `jacquard.lock`: assign ports to new endpoints.
     #[arg(long)]
     pub(crate) fix_lock: bool,
+
+    /// The machine source (e.g. `github:me/dotfiles?dir=nix`): every
+    /// machine placement.toml and jacquard.toml name must be one it defines.
+    #[arg(long, value_name = "FLAKEREF")]
+    pub(crate) machines: Option<String>,
 
     /// Timeout for each `nix` call, in seconds.
     #[arg(long, default_value_t = 1800, value_name = "SECS")]
@@ -95,12 +103,19 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
         generate_secrets(&nix, &dir, &flakeref)?;
     }
 
+    let machines = match &args.machines {
+        // A local directory is read as Nix would (git+file inside a repo).
+        Some(m) if Path::new(m).exists() => local_flake(Path::new(m))?.1,
+        Some(m) => m.clone(),
+        None => String::new(),
+    };
     let report: Report = nix
         .eval_json(
             &Eval::expr(EXPR)
                 .impure()
                 .env("JACQUARD_EVAL_LIB_FLAKE", &lib_flake)
-                .env("JACQUARD_EVAL_TARGET", &flakeref),
+                .env("JACQUARD_EVAL_TARGET", &flakeref)
+                .env("JACQUARD_EVAL_MACHINES", &machines),
         )
         .map_err(|e| format!("evaluating {}: {}", dir.display(), e.detail()))?;
     let (text, ok) = render(&report);

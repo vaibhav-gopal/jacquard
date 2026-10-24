@@ -183,7 +183,8 @@ in
         age = if inst.secrets == [ ] then null else "${pkgs.age}/bin/age";
         health = map (c: c.check) checks;
         probes = map (c: c.probe) checks;
-      };
+      }
+      // common.graces checks;
     in
     {
       inherit units meta;

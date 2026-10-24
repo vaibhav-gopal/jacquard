@@ -192,6 +192,8 @@ jacquardApps.<name> = {
     env     = { NAME = "literal or {placeholder}"; };
     listen.<endpoint> = { protocol = "http"; };  # "http" | "tcp"; Jacquard assigns the port
     health  = { http = "/healthz"; endpoint = "<endpoint>"; };   # or { tcp = "<endpoint>"; } / { command = [ … ]; }
+              # optional: grace = 60; firstGrace = 3600;  seconds to become healthy after a start,
+              # and after the first start on a machine (a model download, a migration)
     schedule = null;                            # e.g. "daily" → a timer job instead of a service
     after   = [ ];                              # start ordering within the app
   };
@@ -200,6 +202,8 @@ jacquardApps.<name> = {
               // { type = "secret"; }                                     # a secret, bound at placement
               // { type = "app"; app = "<other>"; endpoint = "<route>"; } # another app
               // { type = "device"; device = "gpu"; };                    # "gpu" | "kvm"
+
+  params.<param> = { default = "…"; description = "…"; };  # what placement may set per machine: {param.<param>}
 
   state = { backup = true; };                   # omit for stateless apps
 
@@ -250,9 +254,18 @@ compose = {
 | `{needs.<n>.value}` | a secret's contents, injected at process start by a wrapper; never written to the store |
 | `{route.<r>.url}`, `{route.<r>.prefix}` | the app's own external URL and path prefix (`""` at root), e.g. for OAuth callbacks |
 | `{app.name}`, `{machine.name}` | identity |
+| `{param.<p>}` | placement's value for a declared param, else its default |
 
 An unknown placeholder, or a reference to an undeclared need or endpoint,
 is an error at `jacquard check` time.
+
+**Params** (manyhands' graft: one model server tuned per GPU) are the one
+way placement shapes a process: the manifest declares each
+(`params.<p> = { default; }`) and uses it as `{param.<p>}`; placement may
+set `[apps.<key>.params] <p> = "<value>"` for declared names only, and
+`jacquard check` refuses any other. The manifest still owns what can vary,
+so placement never rewrites a command and the two never mention each
+other's internals.
 
 ### 5.4 Example: alfred
 
@@ -550,7 +563,28 @@ start.
   ever passes through a pipe. A compose app can't use Postgres or
   same-machine apps (they're on the host's loopback).
 - **Devices**: a `device` need must be in the machine's `machines.toml`
-  `capabilities`; containers get `/dev/kvm` or `/dev/dri`.
+  `capabilities`; containers get `/dev/kvm` or `/dev/dri`. A hardened
+  native unit (manyhands' graft) gets `DevicePolicy=closed` with, for
+  `gpu`, `DeviceAllow=` for DRM (`char-drm`: Vulkan, VA-API), `/dev/kfd`
+  (ROCm) and `/dev/dxg` (CUDA and D3D12 on NixOS-WSL), plus
+  `SupplementaryGroups=render video`; for `kvm`, `/dev/kvm` and the `kvm`
+  group. Paths a machine lacks are skipped, so one rendering serves NixOS
+  and WSL. Driver libraries are the machine's own (`/run/opengl-driver`,
+  `/usr/lib/wsl/lib`, set up by its machine source) and stay readable
+  under `ProtectSystem=strict`. Not yet run on real hardware.
+- **Health grace** (manyhands' graft): `health.grace` and
+  `health.firstGrace` (seconds) become `meta.json`'s `healthGrace` and
+  `healthFirstGrace` (the longest of the app's processes, default 60).
+  The activator gives probes `healthFirstGrace` when the app's profile has
+  a single generation (its first start on the machine, e.g. a model
+  download) and `healthGrace` after that, so a slow first start isn't
+  rolled back as unhealthy.
+- **Machine names** (vg-paradigms' graft): `jacquard check --machines
+  <source>` fails when `placement.toml` (`apps.<key>.machine`) or
+  `jacquard.toml` names a machine the machine source doesn't define
+  (`jacquard.lib.machineNames` reads the configuration names without
+  evaluating them). Without `--machines` it isn't checked, since an
+  apps-only controller has no machine source.
 - **Backups**: `placement.toml [backup] repository` (restic) and
   `password` (a secret stem, default `backup-password`); each app with
   `state.backup` gets a `jacquard-app-<app>-backup.{service,timer}` that
@@ -563,7 +597,18 @@ start.
 ## 11. The plan (deploy IR)
 
 Evaluated with `nix eval --json` (drvPaths only, no builds) and combined
-from both sources:
+from both sources.
+
+**The plan is Jacquard's published export** (vg-paradigms' graft: the
+estate reads what Jacquard computed, not a second parser of its inputs).
+The stable read is `jacquard plan --json --machines <source>
+[--deployments <repo>]`: it evaluates locally, needs no controller, and
+prints exactly this document. Every plan carries `"schema"` (the library's
+`planSchema`, 2 today); any change a consumer could notice (a field
+removed, renamed or retyped, a meaning changed) bumps it, and readers
+refuse a schema they don't know. New optional fields may appear within a
+version. The controller's own state (releases, rollouts) is not part of
+the export.
 
 ```json
 {
@@ -1038,7 +1083,7 @@ As built (M4):
 | `jacquard deploy <machine> [--unit U] --push` | push mode |
 | `jacquard logs <machine> [unit]` | activation and app logs |
 | `jacquard place <app> <machine>` | edit `placement.toml` |
-| `jacquard check [path]` | validate a manifest (or the whole deployments repo) |
+| `jacquard check [path] [--machines <source>] [--fix-lock]` | validate a manifest (or the whole deployments repo, its machine names against the machine source); `--fix-lock` assigns ports and generates Postgres passwords |
 | `jacquard dev [app]` | run a project's manifest locally |
 | `jacquard machines discover` / `enroll <device>` | tailnet discovery and enrollment |
 | `jacquard drift` | active vs desired generations; missing Jacquard layer |
