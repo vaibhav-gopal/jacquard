@@ -1,9 +1,12 @@
 name: ci
 
+# By hand (`gh workflow run ci`), on pull requests and on release tags; the
+# same checks run locally before every commit (baseline rule ci.on-demand).
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
   pull_request:
+  push:
+    tags: ["v*"]
 
 env:
   CARGO_TERM_COLOR: always

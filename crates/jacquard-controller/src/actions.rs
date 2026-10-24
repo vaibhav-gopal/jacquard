@@ -41,7 +41,13 @@ impl std::fmt::Display for ActionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Busy(key) => write!(f, "another action on {key} is running"),
-            Self::TimedOut(t) => write!(f, "timed out after {}s and cancelled", t.as_secs()),
+            // Some actions can't stop midway (a release being recorded, an
+            // input rollback building): asked to stop, they may still finish.
+            Self::TimedOut(t) => write!(
+                f,
+                "timed out after {}s; asked to stop, it may still finish (see the audit log)",
+                t.as_secs()
+            ),
             Self::Failed(e) => f.write_str(e),
         }
     }

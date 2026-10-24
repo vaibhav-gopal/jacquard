@@ -106,6 +106,9 @@ pub struct Config {
     pub nix_timeout: Duration,
     /// Tailnet logins allowed to run typed actions.
     pub admins: Vec<String>,
+    /// Host names the API answers to beyond the defaults (see
+    /// [`server::Context::hosts`]).
+    pub hosts: Vec<String>,
     /// Default and longest timeout of a typed action.
     pub action_timeout: Duration,
     /// Where failures, pending approvals and rollbacks are announced.
@@ -167,7 +170,12 @@ impl Config {
 pub fn run(cfg: Config) -> Result<(), Error> {
     std::fs::create_dir_all(&cfg.state_dir)?;
     let db = cfg.db();
-    Store::open(&db)?;
+    let orphaned = Store::open(&db)?.cancel_orphaned_commands()?;
+    if orphaned > 0 {
+        log(&format!(
+            "cancelled {orphaned} agent command(s) left by the previous run"
+        ));
+    }
     let pipeline = cfg.pipeline()?.map(|p| Arc::new(Mutex::new(p)));
     let mut poll_now = None;
     if let Some(p) = &pipeline {
@@ -182,6 +190,7 @@ pub fn run(cfg: Config) -> Result<(), Error> {
     }
     let ctx = Arc::new(server::Context {
         admins: cfg.admins,
+        hosts: cfg.hosts,
         action_timeout: cfg.action_timeout,
         poll_now,
         pipeline,

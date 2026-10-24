@@ -171,6 +171,19 @@ pub fn run(cfg: &Config) -> Result<(), Error> {
                 continue;
             }
         };
+        // Only this machine's state, and never older than what it applied.
+        if desired.machine != cfg.machine
+            || state
+                .last_release
+                .is_some_and(|last| desired.release <= last)
+        {
+            log(&format!(
+                "ignoring release {} for {}: this is {} at release {:?}",
+                desired.release, desired.machine, cfg.machine, state.last_release
+            ));
+            thread::sleep(Duration::from_secs(5));
+            continue;
+        }
         log(&format!("release {}: applying", desired.release));
         let applied = apply(cfg, &client, &nix, &mut state, &desired);
         if !applied.retry {

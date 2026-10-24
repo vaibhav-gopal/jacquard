@@ -604,11 +604,11 @@ estate reads what Jacquard computed, not a second parser of its inputs).
 The stable read is `jacquard plan --json --machines <source>
 [--deployments <repo>]`: it evaluates locally, needs no controller, and
 prints exactly this document. Every plan carries `"schema"` (the library's
-`planSchema`, 2 today); any change a consumer could notice (a field
-removed, renamed or retyped, a meaning changed) bumps it, and readers
-refuse a schema they don't know. New optional fields may appear within a
-version. The controller's own state (releases, rollouts) is not part of
-the export.
+`planSchema`, 2 today); any change to its shape or meaning (a field
+added, removed, renamed or retyped) bumps it, since Jacquard's own reader
+refuses unknown fields as well as unknown versions, and so should any
+other. The controller's own state (releases, rollouts) is not part of the
+export.
 
 ```json
 {
@@ -1010,6 +1010,38 @@ As built (M4):
 - **Git credentials**: a deploy key with write access to the deployments
   repo only. The machine source is read-only for Jacquard, and private
   inputs are fetched with a read-only token.
+
+As built, after a security review (2026-10-23):
+- **No browser can be used against the API**: every request's `Host` must
+  be an IP, `localhost`, a MagicDNS name (single label or `*.ts.net`) or a
+  configured name (`allowHosts`), which defeats DNS rebinding; a POST
+  must be `application/json` (a cross-site page can't send that without a
+  CORS preflight, which the controller never answers); a request a browser
+  marks cross-site (`Sec-Fetch-Site`, a foreign `Origin`) is refused. All
+  audited.
+- **Identity before the body**: agent routes check the caller is a fleet
+  machine, and dashboard methods that it may read, before reading a body.
+- **Reports**: at most 256 units with bounded fields, and only for a
+  release that was released to that machine, so a made-up release number
+  can't start later waves.
+- **Gating races**: approving releases a machine only while its rollout is
+  still pending (one conditional update); a release rollback runs under
+  the pipeline's lock.
+- **Commands**: an agent command older than 15 minutes (or the action
+  timeout) is cancelled instead of handed out, the controller cancels
+  what a previous run left at startup, and delivered logs output isn't
+  kept. The agent restarts or reads only its app's own units
+  (`jacquard-app-<app>-*`, after `--`), and applies a desired state only
+  for its own machine and newer than what it applied.
+- **Errors**: refusals of an admin's request are audited; internal errors
+  reach the journal, callers get a generic message; at most 32 event
+  streams are open at once; a timed-out action says it may still finish.
+- **Not yet** (open todos): a request reaching loopback without a login
+  header (through `tailscale serve` from a tagged node) still counts as a
+  reader, so Funnel must stay off the controller's port; threads aren't
+  pooled and sockets have no read timeout; denials aren't rate-limited
+  before they reach the append-only log; approve, rollback and input
+  rollback don't stop midway when they time out.
 
 ## 17. State, API, observability
 

@@ -560,8 +560,19 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Hand `machine`'s oldest pending command to its agent.
-    pub fn claim_command(&self, machine: &str) -> Result<Option<Command>, Error> {
+    /// Hand `machine`'s oldest pending command younger than `max_age` to
+    /// its agent; older ones are cancelled (nobody waits for them).
+    pub fn claim_command(
+        &self,
+        machine: &str,
+        max_age: Duration,
+    ) -> Result<Option<Command>, Error> {
+        let oldest = now() - i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
+        self.conn.execute(
+            "UPDATE commands SET state = 'cancelled'
+             WHERE machine = ?1 AND state = 'pending' AND created_at < ?2",
+            params![machine, oldest],
+        )?;
         let row: Option<(i64, String, String, u32)> = self
             .conn
             .query_row(
@@ -633,6 +644,37 @@ impl Store {
             [id],
         )?;
         Ok(n > 0)
+    }
+
+    /// At startup: every command still pending or running belonged to an
+    /// action of the previous process, which nobody waits for any more.
+    pub fn cancel_orphaned_commands(&self) -> Result<usize, Error> {
+        Ok(self.conn.execute(
+            "UPDATE commands SET state = 'cancelled' WHERE state IN ('pending', 'running')",
+            [],
+        )?)
+    }
+
+    /// Drop a finished command's output once delivered (logs may hold what
+    /// an app should never have printed).
+    pub fn forget_output(&self, id: i64) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE commands SET output = NULL WHERE id = ?1 AND state = 'done'",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `release` was released to `machine` (its rollout row says
+    /// so, or the release predates rollouts): what an agent may report on.
+    pub fn released_to(&self, machine: &str, release: i64) -> Result<bool, Error> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM release_machines m
+               LEFT JOIN rollouts r ON r.release = m.release AND r.machine = m.machine
+               WHERE m.machine = ?1 AND m.release = ?2 AND (r.state IS NULL OR r.state = 'released'))",
+            params![machine, release],
+            |r| r.get(0),
+        )?)
     }
 
     #[cfg(test)]
@@ -805,11 +847,12 @@ pub(crate) mod tests {
         let id = s
             .enqueue_command("box", CommandKind::Logs, &unit, 50)
             .unwrap();
-        assert!(s.claim_command("other").unwrap().is_none());
-        let c = s.claim_command("box").unwrap().unwrap();
+        let age = Duration::from_secs(600);
+        assert!(s.claim_command("other", age).unwrap().is_none());
+        let c = s.claim_command("box", age).unwrap().unwrap();
         assert_eq!((c.id, c.kind, c.lines), (id, CommandKind::Logs, 50));
         assert_eq!(c.unit, unit);
-        assert!(s.claim_command("box").unwrap().is_none());
+        assert!(s.claim_command("box", age).unwrap().is_none());
         assert!(!s.finish_command(id, "other", true, "x").unwrap());
         assert!(s.finish_command(id, "box", true, "lines").unwrap());
         assert_eq!(
@@ -820,16 +863,69 @@ pub(crate) mod tests {
             }
         );
         assert!(!s.cancel_command(id).unwrap());
+        // Delivered logs aren't kept.
+        s.forget_output(id).unwrap();
+        assert_eq!(
+            s.command_state(id).unwrap().unwrap().1,
+            CommandState::Done {
+                ok: true,
+                output: String::new()
+            }
+        );
 
         let id = s
             .enqueue_command("box", CommandKind::Restart, &unit, 0)
             .unwrap();
         assert!(s.cancel_command(id).unwrap());
-        assert!(s.claim_command("box").unwrap().is_none());
+        assert!(s.claim_command("box", age).unwrap().is_none());
         assert!(!s.finish_command(id, "box", true, "").unwrap());
         assert_eq!(
             s.command_state(id).unwrap().unwrap(),
             ("box".to_owned(), CommandState::Cancelled)
         );
+
+        // Too old to run (a lost action, a restart): cancelled, not handed out.
+        let id = s
+            .enqueue_command("box", CommandKind::Restart, &unit, 0)
+            .unwrap();
+        s.conn()
+            .execute(
+                "UPDATE commands SET created_at = created_at - 3600 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        assert!(s.claim_command("box", age).unwrap().is_none());
+        assert_eq!(
+            s.command_state(id).unwrap().unwrap().1,
+            CommandState::Cancelled
+        );
+        // Startup cancels whatever the previous process left.
+        let id = s
+            .enqueue_command("box", CommandKind::Health, &unit, 0)
+            .unwrap();
+        assert_eq!(s.cancel_orphaned_commands().unwrap(), 1);
+        assert_eq!(
+            s.command_state(id).unwrap().unwrap().1,
+            CommandState::Cancelled
+        );
+    }
+
+    #[test]
+    fn reports_count_only_for_released_releases() {
+        let mut s = Store::open(&temp_db("released-to")).unwrap();
+        let plan = Plan::new(Sources::default());
+        let mut gated = desired("/nix/store/a");
+        gated.policy.mode = jacquard_plan::PolicyMode::Approve;
+        let mut m = IndexMap::new();
+        m.insert("mac".to_owned(), gated);
+        m.insert("box".to_owned(), desired("/nix/store/x"));
+        let r1 = s
+            .create_release("poll", "controller", None, &plan, &m, Gate::Policy)
+            .unwrap();
+        assert!(s.released_to("box", r1).unwrap());
+        // Pending approval, unknown release, unknown machine: no.
+        assert!(!s.released_to("mac", r1).unwrap());
+        assert!(!s.released_to("box", r1 + 99).unwrap());
+        assert!(!s.released_to("other", r1).unwrap());
     }
 }

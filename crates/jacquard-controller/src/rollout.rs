@@ -200,9 +200,28 @@ impl Store {
         }
         let mut approved = Vec::new();
         for r in want {
-            self.set_state(release, &r.machine, RolloutState::Released)?;
+            // Only while still pending: a release the poller superseded
+            // since the rows were read must not become desired again.
+            let n = self.conn.execute(
+                "UPDATE rollouts SET state = 'released', updated_at = ?1
+                 WHERE release = ?2 AND machine = ?3 AND state = 'pending'",
+                params![now(), release, r.machine],
+            )?;
+            if n == 0 {
+                self.event(
+                    "approve",
+                    actor,
+                    &release.to_string(),
+                    "refused",
+                    &format!("{}: superseded while approving", r.machine),
+                )?;
+                continue;
+            }
             self.event("approve", actor, &release.to_string(), "ok", &r.machine)?;
             approved.push(r.machine.clone());
+        }
+        if approved.is_empty() {
+            return Err(format!("release {release}: superseded while approving").into());
         }
         Ok(approved)
     }

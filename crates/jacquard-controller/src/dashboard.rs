@@ -259,15 +259,29 @@ fn action(
             Duration::from_secs(u64::from(s.max(1))).min(ctx.action_timeout)
         })
     };
+    // An admin's request refused before it runs (a bad body, an undeclared
+    // unit) is audited too.
+    let refused = |(code, body): Reply| -> Result<Reply, Error> {
+        let why = body
+            .as_deref()
+            .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+            .unwrap_or_default();
+        store.event("action", &login, message, "refused", &why)?;
+        Ok((code, body))
+    };
     let db = ctx.db.clone();
     let (target, result) = match message {
         msg::API_V1_ACTIONS_RELEASE => {
             let r = match parse::<DashboardTriggerReleaseRequest>(body) {
                 Ok(r) => r,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let Some(poll) = ctx.poll_now.clone() else {
-                return Ok(error(400, "no machine source: releases are manual only"));
+                return refused(error(
+                    400,
+                    "no source is configured: releases are manual only",
+                ));
             };
             let result = ctx
                 .actions
@@ -293,7 +307,7 @@ fn action(
         msg::API_V1_ACTIONS_APPROVE => {
             let r = match parse::<DashboardApproveRequest>(body) {
                 Ok(r) => r,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let machines = if r.machines.is_empty() {
                 "*".to_owned()
@@ -318,12 +332,18 @@ fn action(
         msg::API_V1_ACTIONS_ROLLBACK => {
             let r = match parse::<DashboardRollbackRequest>(body) {
                 Ok(r) => r,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let target = format!("{}:{}", r.release, r.machine.as_deref().unwrap_or("*"));
             let who = login.clone();
+            let pipeline = ctx.pipeline.clone();
             let result = ctx.actions.run("release", timeout(r.timeout), move |_| {
                 let mut store = Store::open(&db).map_err(|e| e.to_string())?;
+                // Under the poller's lock: a release it makes meanwhile
+                // would otherwise be reverted by this one.
+                let _held = pipeline
+                    .as_ref()
+                    .map(|p| p.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
                 release::rollback_release(&mut store, r.release, r.machine.as_deref(), &who)
                     .map(|id| ActionResult {
                         release: Some(id),
@@ -336,10 +356,10 @@ fn action(
         msg::API_V1_ACTIONS_ROLLBACK_INPUT => {
             let r = match parse::<DashboardRollbackInputRequest>(body) {
                 Ok(r) => r,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let Some(pipeline) = ctx.pipeline.clone() else {
-                return Ok(error(400, "no deployments repo is configured"));
+                return refused(error(400, "no deployments repo is configured"));
             };
             let target = format!("input:{}", r.input);
             let who = login.clone();
@@ -393,7 +413,7 @@ fn action(
             };
             let (kind, machine, unit_id, lines, secs) = match parsed {
                 Ok(p) => p,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let target = format!("{machine}:{unit_id}");
             // Only units the fleet declares; restart and logs only for apps.
@@ -403,8 +423,10 @@ fn action(
                 {
                     u
                 }
-                Some(_) => return Ok(error(400, &format!("{unit_id} is not an app unit"))),
-                None => return Ok(error(404, &format!("{machine} declares no unit {unit_id}"))),
+                Some(_) => return refused(error(400, &format!("{unit_id} is not an app unit"))),
+                None => {
+                    return refused(error(404, &format!("{machine} declares no unit {unit_id}")));
+                }
             };
             let unit = serde_json::to_value(unit)?;
             let who = login.clone();
@@ -417,7 +439,7 @@ fn action(
         msg::API_V1_ACTIONS_CANCEL => {
             let r = match parse::<DashboardCancelRequest>(body) {
                 Ok(r) => r,
-                Err(r) => return Ok(r),
+                Err(r) => return refused(r),
             };
             let result = if store.cancel_command(r.command)? {
                 Ok(done(format!("command {} cancelled", r.command)))
@@ -429,7 +451,7 @@ fn action(
             };
             (format!("command:{}", r.command), result)
         }
-        _ => return Ok(error(404, &format!("no method {message}"))),
+        _ => return refused(error(404, &format!("no method {message}"))),
     };
     let (code, outcome, detail) = match &result {
         Ok(r) => (200, if r.ok { "ok" } else { "failed" }, r.detail.clone()),
@@ -503,6 +525,8 @@ fn agent_command(
         }
         match store.command_state(id).map_err(s)? {
             Some((_, CommandState::Done { ok, output })) => {
+                // Delivered: the controller keeps no copy of an app's logs.
+                store.forget_output(id).map_err(s)?;
                 return Ok(ActionResult {
                     ok,
                     detail: format!(

@@ -139,6 +139,17 @@ in
       default = 120;
       description = "Default and longest timeout of a typed action, in seconds.";
     };
+    allowHosts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ ".tail.example.org" ];
+      description = ''
+        Host names the API answers to besides IPs, localhost, MagicDNS short
+        names and *.ts.net (requests for any other Host are refused, against
+        DNS rebinding): exact names, or suffixes starting with a dot, e.g. a
+        headscale base domain.
+      '';
+    };
     notify = {
       ntfy = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -213,6 +224,10 @@ in
             "--admin"
             a
           ]) cfg.admins
+          ++ lib.concatMap (h: [
+            "--allow-host"
+            h
+          ]) cfg.allowHosts
           ++ lib.concatMap (u: [
             "--ntfy"
             u

@@ -133,6 +133,12 @@ pub(crate) struct ServeArgs {
     /// Announce them as JSON POSTs to this URL, repeatable.
     #[arg(long, value_name = "URL")]
     pub(crate) webhook: Vec<String>,
+
+    /// Another host name the controller answers to (an exact name, or a
+    /// suffix starting with a dot, e.g. a headscale base domain), besides
+    /// IPs, localhost, MagicDNS short names and *.ts.net. Repeatable.
+    #[arg(long = "allow-host", value_name = "NAME")]
+    pub(crate) allow_hosts: Vec<String>,
 }
 
 /// Arguments for `jacquard controller release`.
@@ -218,6 +224,7 @@ fn serve(args: &ServeArgs) -> Result<ExitCode> {
         max_wait: Duration::from_secs(args.max_wait),
         nix_timeout: Duration::from_secs(args.timeout),
         admins: args.admin.clone(),
+        hosts: args.allow_hosts.clone(),
         action_timeout: Duration::from_secs(args.action_timeout.max(1)),
         notify: args
             .ntfy

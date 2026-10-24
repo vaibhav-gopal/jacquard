@@ -16,11 +16,22 @@ use crate::{Client, Config, log};
 /// Longest output sent back.
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
-/// The argv of a restart or a log read for an app with `meta`.
+/// The argv of a restart or a log read for an app with `meta`. Only the
+/// app's own units (`jacquard-app-<app>-*`), so a meta.json can't restart
+/// or read anything else; `--` ends the options.
 pub fn app_argv(kind: CommandKind, meta: &Meta, lines: u32) -> Option<Vec<String>> {
+    let own = format!("jacquard-app-{}-", meta.app);
+    if !meta
+        .start
+        .iter()
+        .chain(&meta.units)
+        .all(|u| u.starts_with(&own))
+    {
+        return None;
+    }
     let mut argv: Vec<String> = match kind {
         CommandKind::Restart if !meta.start.is_empty() => {
-            vec!["systemctl".into(), "restart".into()]
+            vec!["systemctl".into(), "restart".into(), "--".into()]
         }
         CommandKind::Logs if !meta.units.is_empty() => vec![
             "journalctl".into(),
@@ -77,7 +88,7 @@ pub fn run_command(cmd: &Command, exec: &dyn Executor, timeout: Duration) -> (bo
             }
             meta(&unit, exec, timeout).and_then(|m| {
                 let argv = app_argv(cmd.kind, &m, cmd.lines.max(1))
-                    .ok_or_else(|| format!("{} has no units", unit.id))?;
+                    .ok_or_else(|| format!("{} has no units of its own", unit.id))?;
                 let out = exec.run(&argv, timeout).map_err(|e| e.to_string())?;
                 let ok = out.success();
                 let text = if cmd.kind == CommandKind::Logs {
@@ -136,10 +147,19 @@ mod tests {
             [
                 "systemctl",
                 "restart",
+                "--",
                 "jacquard-app-hello-web.service",
                 "jacquard-app-hello-tick.timer"
             ]
         );
+        // Another unit in meta.json (sshd, another app) refuses the command.
+        for other in ["sshd.service", "jacquard-app-other-web.service"] {
+            let bad = Meta {
+                start: vec![other.into()],
+                ..meta.clone()
+            };
+            assert_eq!(app_argv(CommandKind::Restart, &bad, 0), None, "{other}");
+        }
         assert_eq!(
             app_argv(CommandKind::Logs, &meta, 50).unwrap(),
             [

@@ -10,10 +10,19 @@
 //! People are identified by the `Tailscale-User-Login` header that
 //! `tailscale serve` adds, trusted only from loopback (where `serve`
 //! proxies from), else by `WhoIs` of the peer.
+//!
+//! Browsers can't be used against it ([`request_refusal`]): every request's
+//! `Host` must be a name the controller answers to (an IP, `localhost`, a
+//! MagicDNS name, or one configured), which defeats DNS rebinding; a POST
+//! must be `application/json`, which a cross-site page can only send after
+//! a CORS preflight the controller never answers; and a request a browser
+//! marks as cross-site (`Sec-Fetch-Site`, or an `Origin` other than the
+//! `Host`) is refused. All are audited.
 
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -41,6 +50,11 @@ const SSE_KEEPALIVE: Duration = Duration::from_secs(15);
 pub const LOGIN_HEADER: &str = "Tailscale-User-Login";
 /// The event stream (server-sent `Audit` events).
 pub const EVENTS_PATH: &str = "/api/v1/events";
+/// Most event streams open at once (each holds a thread and a connection).
+const MAX_STREAMS: usize = 32;
+/// Agent commands older than this are never handed out (a controller
+/// restart or a lost action can't make a stale restart run days later).
+const COMMAND_MAX_AGE: Duration = Duration::from_secs(15 * 60);
 
 /// Asks the poller to poll now; it answers with the new release, if any.
 pub type PollNow = mpsc::Sender<mpsc::Sender<Result<Option<i64>, String>>>;
@@ -65,6 +79,12 @@ pub struct Context {
     /// The pipeline, for input rollbacks (shared with the poller; one
     /// change at a time).
     pub pipeline: Option<Arc<Mutex<Pipeline>>>,
+    /// Host names the controller answers to besides IPs, `localhost`,
+    /// single-label (MagicDNS) names and `*.ts.net`: exact names, or
+    /// suffixes starting with a dot (e.g. a headscale base domain).
+    pub hosts: Vec<String>,
+    /// Event streams open now.
+    pub streams: Arc<AtomicUsize>,
 }
 
 impl Context {
@@ -79,8 +99,82 @@ impl Context {
             actions: Actions::new(),
             poll_now: None,
             pipeline: None,
+            hosts: Vec::new(),
+            streams: Arc::new(AtomicUsize::new(0)),
         }
     }
+}
+
+fn header_value<'r>(req: &'r Request, name: &str) -> Option<&'r str> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str().trim())
+}
+
+/// `host[:port]` → `host` (also `[v6]:port`).
+fn host_only(h: &str) -> &str {
+    if let Some(rest) = h.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    h.rsplit_once(':')
+        .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
+        .map_or(h, |(host, _)| host)
+}
+
+/// Whether the controller answers to `host` (DNS rebinding: a page on an
+/// attacker's name that resolves to the controller sends that name).
+pub(crate) fn host_allowed(host: &str, extra: &[String]) -> bool {
+    let h = host_only(host).trim_end_matches('.').to_ascii_lowercase();
+    !h.is_empty()
+        && (h.parse::<std::net::IpAddr>().is_ok()
+            || h == "localhost"
+            || !h.contains('.')
+            || h.ends_with(".ts.net")
+            || extra.iter().any(|e| {
+                let e = e.to_ascii_lowercase();
+                if e.starts_with('.') {
+                    h.ends_with(&e)
+                } else {
+                    h == e
+                }
+            }))
+}
+
+/// Why a request is refused before anything else looks at it, if it is:
+/// an unknown `Host`, a POST that isn't JSON, or a browser's cross-site
+/// request (see the module docs).
+pub(crate) fn request_refusal(
+    method: &Method,
+    headers: &dyn Fn(&str) -> Option<String>,
+    extra_hosts: &[String],
+) -> Option<String> {
+    let host = headers("Host").unwrap_or_default();
+    if !host_allowed(&host, extra_hosts) {
+        return Some(format!("unknown Host {host:?}"));
+    }
+    if *method == Method::Post {
+        let ty = headers("Content-Type").unwrap_or_default();
+        let media = ty.split(';').next().unwrap_or("").trim();
+        if !media.eq_ignore_ascii_case("application/json") {
+            return Some(format!("a POST must be application/json, not {ty:?}"));
+        }
+    }
+    if let Some(site) = headers("Sec-Fetch-Site")
+        && !matches!(site.as_str(), "same-origin" | "none")
+    {
+        return Some(format!("cross-site request (Sec-Fetch-Site: {site})"));
+    }
+    if let Some(origin) = headers("Origin") {
+        let origin_host = origin
+            .split_once("://")
+            .map_or(origin.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/');
+        if !origin_host.eq_ignore_ascii_case(&host) {
+            return Some(format!("cross-site request (Origin {origin})"));
+        }
+    }
+    None
 }
 
 /// Who is calling.
@@ -179,6 +273,13 @@ fn handle(ctx: &Context, mut req: Request) {
     };
     let url = req.url().to_owned();
     let (path, query) = split_url(&url);
+    let headers = |name: &str| header_value(&req, name).map(str::to_owned);
+    if let Some(why) = request_refusal(req.method(), &headers, &ctx.hosts) {
+        if let Ok(store) = Store::open(&ctx.db) {
+            let _ = store.event("denied", &peer.to_string(), path, "denied", &why);
+        }
+        return respond(req, error(403, &why));
+    }
     if *req.method() == Method::Get && !path.starts_with(PREFIX) {
         let resp = match web::asset(path) {
             Some((body, ty)) => {
@@ -202,11 +303,22 @@ fn handle(ctx: &Context, mut req: Request) {
             .and_then(|h| h.value.as_str().parse().ok())
             .or_else(|| param(&query, "after").and_then(|s| s.parse().ok()));
         return match open_stream(ctx, &w, after) {
-            Ok(after) => stream_events(ctx, req, after),
+            Ok(after) => {
+                if ctx.streams.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {
+                    ctx.streams.fetch_sub(1, Ordering::SeqCst);
+                    return respond(req, error(503, "too many event streams open"));
+                }
+                stream_events(ctx, req, after);
+                ctx.streams.fetch_sub(1, Ordering::SeqCst);
+            }
             Err(reply) => respond(req, reply),
         };
     }
-    let reply = route(ctx, &mut req, peer).unwrap_or_else(|e| error(500, &e.to_string()));
+    let reply = route(ctx, &mut req, peer).unwrap_or_else(|e| {
+        // The detail goes to the journal, not to whoever asked.
+        log(&format!("{} {path}: {e}", req.method()));
+        error(500, "internal error (see the controller's log)")
+    });
     respond(req, reply);
 }
 
@@ -324,6 +436,23 @@ fn long_poll<T>(
     }
 }
 
+/// Most units one report may list, and the longest id or detail kept.
+const MAX_REPORT_UNITS: usize = 256;
+const MAX_REPORT_FIELD: usize = 4096;
+
+/// What's wrong with a report's size, if anything (each report is kept,
+/// and its unit ids reach the audit log).
+pub(crate) fn report_problem(r: &Report) -> Option<String> {
+    if r.units.len() > MAX_REPORT_UNITS {
+        return Some(format!("a report lists at most {MAX_REPORT_UNITS} units"));
+    }
+    r.units
+        .iter()
+        .find(|u| u.id.len() > 256 || u.path.len() > 512 || u.detail.len() > MAX_REPORT_FIELD)
+        .map(|u| format!("unit {:.64}: id, path or detail too long", u.id))
+        .or_else(|| (r.log.len() > 64 * 1024).then(|| "the log excerpt is over 64 KiB".to_owned()))
+}
+
 fn read_body(req: &mut Request) -> Result<String, Error> {
     let mut body = String::new();
     req.as_reader().take(MAX_BODY).read_to_string(&mut body)?;
@@ -345,7 +474,12 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
     if *req.method() == Method::Post
         && MessageMeta::lookup(&message).is_some_and(|m| m.category == "dashboard")
     {
-        let body = read_body(req)?;
+        // Who may read is settled before the body is read.
+        let body = if who.can_read() {
+            read_body(req)?
+        } else {
+            String::new()
+        };
         return dashboard::handle(ctx, &who, &message, &body);
     }
 
@@ -399,6 +533,10 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
             }
         }
         (Method::Post, ["report"]) => {
+            // Only fleet machines get their body read.
+            if let Some(r) = deny(None)? {
+                return Ok(r);
+            }
             let body = read_body(req)?;
             let report: Report = match serde_json::from_str(&body) {
                 Ok(r) => r,
@@ -406,6 +544,32 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
             };
             if let Some(r) = deny(Some(&report.machine))? {
                 return Ok(r);
+            }
+            if let Some(why) = report_problem(&report) {
+                store.event(
+                    "report",
+                    &report.machine,
+                    &report.release.to_string(),
+                    "refused",
+                    &why,
+                )?;
+                return Ok(error(400, &why));
+            }
+            // A report counts only for a release the machine was given:
+            // a made-up release number can't start later waves.
+            if !store.released_to(&report.machine, report.release)? {
+                let why = format!(
+                    "release {} was not released to {}",
+                    report.release, report.machine
+                );
+                store.event(
+                    "report",
+                    &report.machine,
+                    &report.release.to_string(),
+                    "refused",
+                    &why,
+                )?;
+                return Ok(error(409, &why));
             }
             store.record_report(&report)?;
             log(&format!(
@@ -420,12 +584,17 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
             if let Some(r) = deny(Some(machine))? {
                 return Ok(r);
             }
-            match long_poll(ctx, &query, || store.claim_command(machine))? {
+            match long_poll(ctx, &query, || {
+                store.claim_command(machine, COMMAND_MAX_AGE.max(ctx.action_timeout))
+            })? {
                 Some(c) => json(&c),
                 None => Ok((204, None)),
             }
         }
         (Method::Post, ["commands", id, "result"]) => {
+            if let Some(r) = deny(None)? {
+                return Ok(r);
+            }
             let body = read_body(req)?;
             let result: AgentCommandResultRequest = match serde_json::from_str(&body) {
                 Ok(r) => r,
@@ -461,6 +630,98 @@ mod tests {
         assert_eq!(param(&q, "x"), Some(""));
         assert_eq!(param(&q, "y"), None);
         assert_eq!(split_url("/a").1.len(), 0);
+    }
+
+    #[test]
+    fn browsers_cannot_be_used_against_it() {
+        let check = |method: Method, hs: &[(&str, &str)]| {
+            let hs: Vec<(String, String)> = hs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let get = move |name: &str| {
+                hs.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.clone())
+            };
+            request_refusal(&method, &get, &[".corp.example".to_owned()])
+        };
+        let json = ("Content-Type", "application/json; charset=utf-8");
+        // What the agent, the CLI, curl and the dashboard send.
+        for host in [
+            "127.0.0.1:7840",
+            "[::1]:7840",
+            "vgnixmini:7840",
+            "vgnixmini.tail1234.ts.net",
+            "localhost",
+            "ctl.corp.example",
+        ] {
+            assert_eq!(check(Method::Post, &[("Host", host), json]), None, "{host}");
+        }
+        assert_eq!(
+            check(
+                Method::Post,
+                &[
+                    ("Host", "vgnixmini.tail1234.ts.net"),
+                    json,
+                    ("Origin", "https://vgnixmini.tail1234.ts.net"),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ]
+            ),
+            None
+        );
+        // DNS rebinding: an attacker's name pointed at the controller.
+        assert!(check(Method::Get, &[("Host", "evil.example")]).is_some());
+        assert!(check(Method::Get, &[]).is_some());
+        // A cross-site form or no-cors fetch can't send JSON without a
+        // preflight, and a browser says it's cross-site.
+        assert!(
+            check(
+                Method::Post,
+                &[("Host", "vgnixmini"), ("Content-Type", "text/plain")]
+            )
+            .is_some()
+        );
+        assert!(check(Method::Post, &[("Host", "vgnixmini")]).is_some());
+        assert!(
+            check(
+                Method::Get,
+                &[("Host", "vgnixmini"), ("Sec-Fetch-Site", "cross-site")]
+            )
+            .is_some()
+        );
+        assert!(
+            check(
+                Method::Post,
+                &[
+                    ("Host", "vgnixmini"),
+                    json,
+                    ("Origin", "https://evil.example")
+                ]
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn reports_are_bounded() {
+        let unit = |id: &str| jacquard_api::UnitReport {
+            id: id.into(),
+            path: "/nix/store/x".into(),
+            outcome: jacquard_api::UnitOutcome::Activated,
+            detail: String::new(),
+        };
+        let report = |units: Vec<jacquard_api::UnitReport>| Report {
+            machine: "box".into(),
+            release: 1,
+            healthy: true,
+            generation: None,
+            units,
+            log: String::new(),
+        };
+        assert_eq!(report_problem(&report(vec![unit("system")])), None);
+        assert!(report_problem(&report((0..300).map(|_| unit("u")).collect())).is_some());
+        assert!(report_problem(&report(vec![unit(&"x".repeat(300))])).is_some());
     }
 
     #[test]
