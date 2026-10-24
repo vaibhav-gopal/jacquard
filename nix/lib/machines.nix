@@ -14,6 +14,8 @@
 # Everything is lazy: listing the machines (builtins.attrNames) touches no
 # configuration, and a machine's fields only evaluate its configuration
 # when forced. drvPaths are instantiated, never built.
+#
+# tend: Jacquard / Nix library / Machine source
 { lib }:
 let
   inherit (lib)

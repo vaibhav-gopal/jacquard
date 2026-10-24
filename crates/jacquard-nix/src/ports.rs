@@ -4,6 +4,8 @@
 //! Allocation is stable: an endpoint that already has a port keeps it, a
 //! new one gets the lowest free port in the range, and endpoints that are
 //! gone are dropped (their ports become free).
+//!
+//! tend: Jacquard / Libraries / Nix
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};

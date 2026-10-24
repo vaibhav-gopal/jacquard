@@ -4,6 +4,8 @@
 //! - [`Tailscale`]: asks tailscaled (`WhoIs`), the production provider.
 //! - [`Allowlist`]: a static source-IP → machine map, for networks without
 //!   a tailnet (the NixOS VM test).
+//!
+//! tend: Jacquard / Daemons / Controller / Identity
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};

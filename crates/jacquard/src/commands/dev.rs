@@ -10,6 +10,8 @@
 //! the `podman` on `PATH`; the renderer says how to load the image
 //! (`load`, run before starting) and remove the container (`cleanup`, run
 //! before starting and after stopping).
+//!
+//! tend: Jacquard / CLI / dev
 
 use std::collections::BTreeMap;
 use std::fs;

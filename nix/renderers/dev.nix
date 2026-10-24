@@ -5,6 +5,8 @@
 # `container = true` (`jacquard dev --container`, Linux): each process runs
 # in its container image (container.nix) under the `podman` on PATH, with
 # its ports published on 127.0.0.1 and the dev state and secrets mounted.
+#
+# tend: Jacquard / Nix library / Renderers / dev
 {
   lib,
   manifest,

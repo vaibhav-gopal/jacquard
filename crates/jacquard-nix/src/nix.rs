@@ -1,5 +1,7 @@
 //! Typed wrappers around the `nix` CLI. Every call is an argv array run
 //! through [`Command`] with a timeout.
+//!
+//! tend: Jacquard / Libraries / Nix
 
 use std::ffi::OsString;
 use std::time::Duration;

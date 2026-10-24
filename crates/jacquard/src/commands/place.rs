@@ -5,6 +5,8 @@
 //! an existing `[apps.<app>]` table only has its `machine` replaced; a new
 //! one is appended with just `machine` (and `source`, if given). Run
 //! `jacquard check --fix-lock` afterwards to assign the app's ports.
+//!
+//! tend: Jacquard / CLI
 
 use std::fs;
 use std::path::PathBuf;

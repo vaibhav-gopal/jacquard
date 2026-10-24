@@ -10,6 +10,8 @@
 //! ([`AgentUnit::deferred_restart`]) it only sets the profile; it reports and
 //! exits, and its supervisor (systemd `Restart=always`, launchd
 //! `KeepAlive`) starts the new generation, as after a `system` switch.
+//!
+//! tend: Jacquard / Libraries / Activation
 
 use std::thread;
 use std::time::{Duration, Instant};

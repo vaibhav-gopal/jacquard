@@ -20,6 +20,8 @@
 //!   generation and removes itself. launchd has no timers, so this is the
 //!   one guard that runs a `/bin/sh -c` script, built only from validated
 //!   store paths through [`crate::quote`]. Structural: unit-tested only.
+//!
+//! tend: Jacquard / Libraries / Activation / Connectivity guard
 
 use std::thread;
 use std::time::{Duration, Instant};

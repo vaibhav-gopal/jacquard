@@ -1,6 +1,8 @@
 //! `jacquard controller`: the controller daemon (DESIGN.md §12, §13): source
 //! polling, input bumps in the deployments repo, gated releases; and
 //! `jacquard controller release` to record a manual release.
+//!
+//! tend: Jacquard / CLI / daemon commands
 
 use std::path::PathBuf;
 use std::process::ExitCode;

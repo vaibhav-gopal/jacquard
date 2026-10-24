@@ -19,6 +19,8 @@
 //! - After a successful switch the agent exits; systemd restarts it from
 //!   the new generation (the layer sets `restartIfChanged = false`, so the
 //!   switch itself never kills it mid-guard).
+//!
+//! tend: Jacquard / Daemons / Agent
 
 // A daemon: logs go to stderr (the journal).
 #![allow(clippy::print_stderr)]

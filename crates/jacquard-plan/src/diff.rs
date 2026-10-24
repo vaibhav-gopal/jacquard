@@ -1,5 +1,7 @@
 //! Plan diffing (DESIGN.md §13.3): affected units are exactly those whose
 //! drvPath changed.
+//!
+//! tend: Jacquard / Libraries / Plan
 
 use indexmap::IndexMap;
 

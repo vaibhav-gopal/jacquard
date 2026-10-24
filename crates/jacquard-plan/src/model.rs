@@ -1,4 +1,6 @@
 //! Serde model of plan schema v2 (DESIGN.md §11).
+//!
+//! tend: Jacquard / Libraries / Plan
 
 use std::fmt;
 

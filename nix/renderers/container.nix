@@ -12,6 +12,8 @@
 # root (Nix images) and no new privileges. The state directory appears at
 # the same path inside, secrets under /run/secrets (read-only), and ports
 # are published on 127.0.0.1 only.
+#
+# tend: Jacquard / Nix library / Renderers / container
 { lib, common }:
 let
   inherit (lib)

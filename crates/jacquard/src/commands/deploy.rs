@@ -12,6 +12,8 @@
 //! 5. Print a summary. Exit 0 only if every unit is active.
 //!
 //! `--unit app:<name> --rollback` reactivates an app's previous generation.
+//!
+//! tend: Jacquard / CLI / deploy
 
 use std::fmt::Write as _;
 use std::process::ExitCode;

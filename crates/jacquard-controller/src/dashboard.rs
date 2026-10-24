@@ -3,6 +3,8 @@
 //! typed actions (DESIGN.md §16) need an admin login, run under
 //! [`crate::actions`] with a timeout, and are audited either way. Actions
 //! for a unit go to its machine's agent as commands.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};

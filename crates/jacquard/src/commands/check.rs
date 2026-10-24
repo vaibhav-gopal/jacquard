@@ -10,6 +10,8 @@
 //! existing ones never change), then generates the secrets the repo asks
 //! for (built-in Postgres passwords, DESIGN.md §9): random, encrypted with
 //! `age` to the machine's host key, the plaintext only ever on a pipe.
+//!
+//! tend: Jacquard / CLI / check
 
 use std::fs;
 use std::io::Read;

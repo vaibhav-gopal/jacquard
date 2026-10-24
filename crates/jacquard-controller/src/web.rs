@@ -1,6 +1,8 @@
 //! The dashboard SPA (`web/`), embedded at build time: `index.html` and
 //! `style.css` as written, `app.js` as built by `bun run build` (checked
 //! in as `web/dist/app.js`, so the Nix build needs no JavaScript tooling).
+//!
+//! tend: Jacquard / Daemons / Controller
 
 const INDEX: &[u8] = include_bytes!("../../../web/index.html");
 const STYLE: &[u8] = include_bytes!("../../../web/style.css");

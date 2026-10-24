@@ -2,6 +2,8 @@
 //! deployments repo, a second clone playing a human, an app repo for
 //! watches) and a scripted [`Fleet`]: evaluation reads the worktree's
 //! `flake.lock`, so what gets released follows the lock exactly.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

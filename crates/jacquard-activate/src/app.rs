@@ -16,6 +16,8 @@
 //!
 //! `verify` runs the probes rendered into `meta.json`, retrying until a
 //! deadline, then checks every unit is active.
+//!
+//! tend: Jacquard / Libraries / Activation / App activator
 
 use std::fmt;
 use std::thread;

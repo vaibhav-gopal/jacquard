@@ -4,6 +4,8 @@
 #   secrets/<need>.age, meta.json   (as for systemd)
 # Each daemon runs as the dedicated user `_jacquard-<app>`. Pure-eval
 # tested only: no darwin machine runs it yet.
+#
+# tend: Jacquard / Nix library / Renderers / launchd
 {
   lib,
   manifest,

@@ -9,6 +9,8 @@
 //!   collects per-machine results into a plan.
 //! - [`Deployments`]: runs a deployments repo's `mkDeployments` (app units,
 //!   endpoints, errors); [`PortLock`]: `jacquard.lock`.
+//!
+//! tend: Jacquard / Libraries / Nix
 
 mod deployments;
 mod lock;

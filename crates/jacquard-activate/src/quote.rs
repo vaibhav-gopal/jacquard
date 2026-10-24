@@ -15,6 +15,8 @@
 //!
 //! Store paths, unit names and the commands Jacquard runs never contain
 //! either, so refusing them costs nothing and keeps the rule simple.
+//!
+//! tend: Jacquard / Libraries / Activation / Quoting
 
 /// An argument that can't be passed through a remote shell safely.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

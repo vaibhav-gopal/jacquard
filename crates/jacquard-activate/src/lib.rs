@@ -7,6 +7,8 @@
 //! - [`app::Ingress`]: app ingress (`tailscale serve`), reconciled by [`App`].
 //! - [`guard`]: arm a rollback timer (systemd, user systemd or launchd),
 //!   switch, reconnect, disarm.
+//!
+//! tend: Jacquard / Libraries / Activation
 
 pub mod agent;
 pub mod app;

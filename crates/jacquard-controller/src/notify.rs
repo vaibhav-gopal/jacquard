@@ -2,6 +2,8 @@
 //! told about failures, pending approvals and rollbacks. A thread tails
 //! the audit log, so anything audited can notify. Delivery uses `curl`
 //! (argv only), which also covers https without a TLS stack here.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::path::Path;
 use std::thread;

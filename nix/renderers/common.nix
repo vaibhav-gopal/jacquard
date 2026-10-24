@@ -7,6 +7,8 @@
 #     health; routes; ingress; }
 # `ctx` is the placeholder context minus `host` and `secretPath`, which
 # each target supplies.
+#
+# tend: Jacquard / Nix library / Renderers
 { lib, manifest }:
 let
   inherit (lib)

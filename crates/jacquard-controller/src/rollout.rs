@@ -13,6 +13,8 @@
 //! do), and a machine that kept its previous entry because its build is
 //! waiting for a builder never holds up a wave: partial releases.
 //! `approve`/`manual` machines don't take part in waves either.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use jacquard_plan::{Policy, PolicyMode};
 use rusqlite::params;

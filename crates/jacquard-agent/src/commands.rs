@@ -2,6 +2,8 @@
 //! unit: restart an app, re-run a unit's health checks, or read an app's
 //! logs. The agent long-polls them on a thread of its own, so they work
 //! while a release is being applied. Processes are argv only.
+//!
+//! tend: Jacquard / Daemons / Agent
 
 use std::thread;
 use std::time::Duration;

@@ -1,4 +1,6 @@
 //! One module per CLI command (DESIGN.md §18).
+//!
+//! tend: Jacquard / CLI
 
 pub(crate) mod actions;
 pub(crate) mod agent;

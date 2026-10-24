@@ -19,6 +19,8 @@
 //!
 //! The binary cache is not Rust: the NixOS module runs harmonia, which
 //! signs the controller's store on the fly (§16).
+//!
+//! tend: Jacquard / Daemons / Controller
 
 // A daemon: logs go to stderr (the journal).
 #![allow(clippy::print_stderr)]

@@ -1,5 +1,7 @@
 //! The `nixos`, `darwin` and `home-manager` activators (DESIGN.md §11.2).
 //! Each is a fixed sequence of argv commands run through an [`Executor`].
+//!
+//! tend: Jacquard / Libraries / Activation / System activators
 
 use std::time::{Duration, Instant};
 

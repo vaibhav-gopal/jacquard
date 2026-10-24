@@ -25,6 +25,8 @@
 #   apps.<key> { machine; package (the rendered store path); meta; units; unit; }
 #   postgres.<machine>  the same, for the machine's built-in Postgres
 #   machines.<m>.units  plan units (`app:<key>`, drvPaths only)
+#
+# tend: Jacquard / Nix library / Deployments
 {
   lib,
   manifest,

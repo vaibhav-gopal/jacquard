@@ -6,6 +6,8 @@
 //! [`LocalApi::status`] (this node and its peers). It speaks HTTP/1.0 over
 //! tailscaled's unix socket, so it needs no HTTP client; the parsing is
 //! platform-independent and tested on canned responses.
+//!
+//! tend: Jacquard / Libraries / Tailscale
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

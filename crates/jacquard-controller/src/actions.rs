@@ -2,6 +2,8 @@
 //! holding a lock on what it touches, with a deadline. When the deadline
 //! passes the caller gets [`ActionError::TimedOut`] and the action is
 //! cancelled ([`Cancel`]); its lock is released as soon as it stops.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};

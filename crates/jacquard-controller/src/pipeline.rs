@@ -15,6 +15,8 @@
 //!
 //! Jacquard never writes to the machine source; it is evaluated at the
 //! revision the current release pinned.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::fs;
 use std::path::PathBuf;

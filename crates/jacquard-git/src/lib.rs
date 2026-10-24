@@ -5,6 +5,8 @@
 //! Every call is `git` with an argv array through `jacquard_nix::process`
 //! (timeout, captured output). Pushes and fetches authenticate with the
 //! deployments repo's deploy key ([`Repo::with_ssh_key`]) and never prompt.
+//!
+//! tend: Jacquard / Libraries / Git
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

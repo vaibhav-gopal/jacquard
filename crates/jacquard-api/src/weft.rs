@@ -12,6 +12,8 @@
 //! `weft-runtime`), the service error and push envelope, and the WBF
 //! reader traits over uninhabited table types (Jacquard never speaks WBF,
 //! so those impls can't be reached).
+//!
+//! tend: Jacquard / Libraries / API
 
 #![allow(
     missing_docs,

@@ -5,6 +5,8 @@
 //! Every connection is short-lived and per thread; WAL plus a busy timeout
 //! let the poller, the HTTP handlers and `jacquard controller release`
 //! (another process) share the file.
+//!
+//! tend: Jacquard / Daemons / Controller / Store
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

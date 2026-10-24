@@ -8,6 +8,8 @@
 //!
 //! All maps are [`indexmap::IndexMap`], so iteration (and therefore every
 //! rendering and diff) follows the plan's own order and is deterministic.
+//!
+//! tend: Jacquard / Libraries / Plan
 
 mod diff;
 mod model;

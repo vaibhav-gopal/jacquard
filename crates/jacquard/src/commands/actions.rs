@@ -2,6 +2,8 @@
 //! the dashboard's typed actions from the command line. The controller
 //! takes them from an admin login only (`--admin`), which it learns from
 //! Tailscale `WhoIs`, so run them from one of your own tailnet devices.
+//!
+//! tend: Jacquard / CLI
 
 use std::process::ExitCode;
 use std::time::Duration;

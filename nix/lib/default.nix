@@ -1,6 +1,8 @@
 # Jacquard's Nix library. The single implementation of manifest validation,
 # placement, wiring and rendering (DESIGN.md §10.3). Takes only nixpkgs' lib;
 # renderers get a target's pkgs from the deployments flake's nixpkgs.
+#
+# tend: Jacquard / Nix library
 { lib }:
 let
   machines = import ./machines.nix { inherit lib; };

@@ -2,6 +2,8 @@
 //! output (`jacquard.lib.mkDeployments`). All wiring lives in `nix/lib`;
 //! this module runs it and merges the resulting `app:<name>` units into a
 //! machine-source plan.
+//!
+//! tend: Jacquard / Libraries / Nix
 
 use indexmap::IndexMap;
 use jacquard_plan::{Plan, Unit};

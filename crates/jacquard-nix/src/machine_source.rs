@@ -9,6 +9,8 @@
 //! 3. One eval per machine (in parallel) produces its plan entry, so a
 //!    machine that fails to evaluate is reported on its own instead of
 //!    sinking the whole plan.
+//!
+//! tend: Jacquard / Libraries / Nix
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;

@@ -1,4 +1,6 @@
 //! The `jacquard` binary: controller, agent and CLI in one (DESIGN.md §12, §18).
+//!
+//! tend: Jacquard / CLI
 
 // The binary is the one place that talks to the terminal.
 #![allow(clippy::print_stdout, clippy::print_stderr)]

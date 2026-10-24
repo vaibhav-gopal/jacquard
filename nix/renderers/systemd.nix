@@ -11,6 +11,8 @@
 # Runtimes: `native` is a hardened service with a dynamic user;
 # `container`/`image` run the process's image under the container engine
 # (container.nix); `compose` runs the app's compose file (compose.nix).
+#
+# tend: Jacquard / Nix library / Renderers / systemd
 {
   lib,
   manifest,

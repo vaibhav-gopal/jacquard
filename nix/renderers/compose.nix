@@ -7,6 +7,8 @@
 #     service list comes from `compose config --services`), then the
 #     declared `listen` ports published on 127.0.0.1.
 # It never reads or writes networks.
+#
+# tend: Jacquard / Nix library / Renderers / compose
 {
   lib,
   manifest,

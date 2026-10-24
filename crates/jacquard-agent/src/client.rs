@@ -1,4 +1,6 @@
 //! The agent's side of the controller API (`jacquard_api`), on `ureq`.
+//!
+//! tend: Jacquard / Daemons / Agent
 
 use std::time::Duration;
 

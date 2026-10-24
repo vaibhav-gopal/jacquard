@@ -3,6 +3,8 @@
 //! Loom's `deploy.yml` gate: every check must actually have *passed*
 //! (`success` or `skipped`); testing "not failure" would let a cancelled or
 //! timed-out job through.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::path::PathBuf;
 use std::time::Duration;

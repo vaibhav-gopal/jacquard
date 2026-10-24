@@ -25,6 +25,8 @@
 //! `GET /api/v1/latest` ([`Latest`], for `jacquard drift`; 204 before the
 //! first release) and `GET /api/v1/events` (server-sent [`weft::Audit`]
 //! events).
+//!
+//! tend: Jacquard / Libraries / API
 
 pub mod weft;
 

@@ -5,6 +5,8 @@
 //! Regression-only: a machine whose evaluation or build fails keeps its
 //! previous desired state (and plan entry); the others proceed. A machine
 //! whose builder is unavailable waits the same way (a partial release).
+//!
+//! tend: Jacquard / Daemons / Controller / Releases
 
 use indexmap::IndexMap;
 use jacquard_activate::StorePath;

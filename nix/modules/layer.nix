@@ -10,6 +10,8 @@
 #
 # The flake's `nixosModules.layer` sets `services.jacquard.package` to the
 # Jacquard of the same revision; this file alone needs it set explicitly.
+#
+# tend: Jacquard / Modules / Layer
 {
   config,
   lib,

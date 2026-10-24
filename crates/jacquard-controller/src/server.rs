@@ -18,6 +18,8 @@
 //! a CORS preflight the controller never answers; and a request a browser
 //! marks as cross-site (`Sec-Fetch-Site`, or an `Origin` other than the
 //! `Host`) is refused. All are audited.
+//!
+//! tend: Jacquard / Daemons / Controller / Server
 
 use std::io::{Read, Write};
 use std::net::SocketAddr;

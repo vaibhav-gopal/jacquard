@@ -3,6 +3,8 @@
 //! Exit status: 0 when every machine evaluated, 2 when the plan is partial
 //! (some machines failed; they're reported, the rest is printed), 1 on any
 //! other error.
+//!
+//! tend: Jacquard / CLI / plan
 
 use std::fs;
 use std::path::PathBuf;

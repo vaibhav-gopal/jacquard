@@ -1,4 +1,6 @@
 //! Human-readable renderings of plans and diffs.
+//!
+//! tend: Jacquard / Libraries / Plan
 
 use std::fmt::Write as _;
 

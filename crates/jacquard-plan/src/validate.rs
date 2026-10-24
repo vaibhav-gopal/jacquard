@@ -1,4 +1,6 @@
 //! Plan invariants that the serde model alone can't express.
+//!
+//! tend: Jacquard / Libraries / Plan
 
 use std::fmt;
 

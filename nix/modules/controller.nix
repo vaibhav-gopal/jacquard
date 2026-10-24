@@ -8,6 +8,8 @@
 #
 # The flake's `nixosModules.controller` sets `package` to the Jacquard of the
 # same revision; this file alone needs it set explicitly.
+#
+# tend: Jacquard / Modules / Controller module
 {
   config,
   lib,

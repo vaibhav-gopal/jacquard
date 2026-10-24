@@ -1,6 +1,8 @@
 //! Where activation commands run. Activators only ever hand an argv to an
 //! [`Executor`], so the same activation code runs on the machine itself
 //! ([`Local`], the agent) or over SSH ([`Ssh`], push mode).
+//!
+//! tend: Jacquard / Libraries / Activation / Executors
 
 use std::fmt;
 use std::time::Duration;

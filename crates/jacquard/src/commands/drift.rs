@@ -11,6 +11,8 @@
 //!
 //! Exit status: 0 when everything matches, 2 when anything drifted or
 //! couldn't be read, 1 on other errors.
+//!
+//! tend: Jacquard / CLI
 
 use std::fmt::Write as _;
 use std::process::ExitCode;

@@ -1,5 +1,7 @@
 //! Evaluating and building the fleet (DESIGN.md §13.2–13.4), behind a trait
 //! so the pipeline can be tested without Nix.
+//!
+//! tend: Jacquard / Daemons / Controller
 
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};

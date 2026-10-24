@@ -7,6 +7,8 @@
 //! which copied only `locked`, the input's whole subtree is carried over so
 //! the result stays consistent when the old revision had different inputs
 //! of its own.
+//!
+//! tend: Jacquard / Libraries / Nix
 
 use std::fs;
 use std::path::Path;
