@@ -52,7 +52,8 @@
           commonArgs = {
             inherit src;
             pname = "jacquard";
-            version = "0.0.0";
+            # Kept equal to the workspace version in Cargo.toml.
+            version = "0.1.0";
             strictDeps = true;
           };
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
