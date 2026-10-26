@@ -1,0 +1,3 @@
+{"batch":"01a16c86-d181-7729-8176-ea24bf4e6512","after":"01a16c86-d08d-776f-885e-8504f6daa020","author":"agent:claude-code","at":1792822137216,"message":"The local route to the VM tests waits on vg-dotfiles' KVM check; M4's nodes are all done. (proposal 01a16bac-0e0e-7380-b9fe-50c7d7788fb4, proposed by agent:claude-code, accepted by user)"}
+{"op":"plan.wait","item":"01a15f4f-d018-701b-bc15-831df63c395d","wait":{"on":"vg-dotfiles: /dev/kvm on vgwsl2 once Microsoft fixes nested virtualization on AMD (KB5127648, microsoft/WSL#41917)","note":"Either this or CI unblocks the VM tests."},"remove":false}
+{"op":"milestone.status","id":"01a10afe-f5e3-7798-a5ba-399c20227a1c","status":"done"}

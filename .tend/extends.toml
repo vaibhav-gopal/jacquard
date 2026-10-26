@@ -1,6 +1,6 @@
 baseline = "vg-paradigms"
-rev = "bf8b9b2"
-release = "2026.10.3"
+rev = "bfc381e"
+release = "2026.10.5"
 profiles = ["rust"]
 modules = []
 
