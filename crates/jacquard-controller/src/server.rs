@@ -498,18 +498,18 @@ fn route(ctx: &Context, req: &mut Request, peer: SocketAddr) -> Result<Reply, Er
 
     match (req.method(), segments.as_slice()) {
         (Method::Get, ["status"]) => {
-            if !who.can_read() {
-                if let Some(r) = deny(None)? {
-                    return Ok(r);
-                }
+            if !who.can_read()
+                && let Some(r) = deny(None)?
+            {
+                return Ok(r);
             }
             json(&store.status()?)
         }
         (Method::Get, ["latest"]) => {
-            if !who.can_read() {
-                if let Some(r) = deny(None)? {
-                    return Ok(r);
-                }
+            if !who.can_read()
+                && let Some(r) = deny(None)?
+            {
+                return Ok(r);
             }
             match store.latest_desired()? {
                 Some(l) => json(&l),

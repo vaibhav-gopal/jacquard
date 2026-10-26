@@ -231,10 +231,10 @@ fn unit_problems(m: &Machine, unit: &Unit, has_system: bool) -> Vec<String> {
     } else if unit.drv_path.is_none() {
         problems.push("drvPath is required".into());
     }
-    if let Some(drv) = &unit.drv_path {
-        if !(drv.starts_with("/nix/store/") && drv.ends_with(".drv")) {
-            problems.push(format!("drvPath {drv:?} is not a /nix/store/….drv path"));
-        }
+    if let Some(drv) = &unit.drv_path
+        && !(drv.starts_with("/nix/store/") && drv.ends_with(".drv"))
+    {
+        problems.push(format!("drvPath {drv:?} is not a /nix/store/….drv path"));
     }
     problems
 }

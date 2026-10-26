@@ -225,10 +225,10 @@ impl Repo {
             let (status, path) = e.split_at_checked(3).unwrap_or(("", e));
             paths.push(path.to_owned());
             // Renames and copies carry the source path as the next entry.
-            if status.starts_with(['R', 'C']) {
-                if let Some(from) = entries.next() {
-                    paths.push(from.to_owned());
-                }
+            if status.starts_with(['R', 'C'])
+                && let Some(from) = entries.next()
+            {
+                paths.push(from.to_owned());
             }
         }
         paths.sort();
