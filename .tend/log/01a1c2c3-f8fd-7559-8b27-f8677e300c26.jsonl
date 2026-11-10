@@ -1,0 +1,2 @@
+{"batch":"01a1c2c3-f8fd-7559-8b27-f8677e300c26","after":"01a1c2c3-f8fc-740a-a614-d5716fee015c","author":"user","at":1794268985596,"message":"read 4 item(s), as accepted (proposal 01a1c2a8-a756..7f86)"}
+{"op":"review","items":[{"of":"claim:01a1c2a8-9f65-7538-bff1-ec1f42d9efbe","fp":"8b386256d656"},{"of":"todo:01a1c2a8-9f65-7538-bff1-ec2026bb1962","fp":"09ab8cf71449"},{"of":"claim:01a1c2a8-9f65-7538-bff1-ec2129fd47a2","fp":"ffb5001a8029"},{"of":"todo:01a1c2a8-9f65-7538-bff1-ec2253ae079e","fp":"186e9f1c2d3b"}]}
