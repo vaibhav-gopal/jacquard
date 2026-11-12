@@ -1,0 +1,3176 @@
+{
+  "id": "01a10b05-eac4-709d-9f2c-1608fe84868f",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "Link every node to its code so ownership covers the repo, add the examples the VM test renders, correct two statements the doc check flagged as overclaiming, and declare the crate dependencies Cargo shows.; Attach the test commands CI and the flake run (cargo test per crate, clippy, fmt, the Nix eval and VM checks) with the test files they run; declare the couplings the code shows between features inside a crate; record decisions visible in the commit history and code.; Project graphs for this repo: the crate dependency graph (from Cargo.toml), the release pipeline and its data flow (DESIGN.md §12-13, with what is built), the owners of each fact (§4), and the unit kinds with their sources and activators (§10.1, §11.2).; Link the todos imported from TODO.md to the nodes they belong to and the milestones they serve; hand the open design questions (DESIGN.md §22) to the user; add todos for gaps the adoption found.; Close the last ownership gaps (repo-level config, docs, agent and Tend metadata belong to the root), give the argv-only rule a deterministic check (it holds today), take the CLI off M1 since the one binary grows with every milestone (it depends on M2's controller and agent), and leave the license choice to the user.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "flake.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "flake.lock"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "Cargo.toml"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "Cargo.lock"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "justfile"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "rust-toolchain.toml"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "rustfmt.toml"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".github/workflows/*"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ac483e32a0",
+      "link": {
+        "kind": "path",
+        "value": "nix/lib/default.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "link": {
+        "kind": "path",
+        "value": "nix/lib/machines.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39b396fdf1ad",
+      "link": {
+        "kind": "path",
+        "value": "nix/lib/manifest.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "link": {
+        "kind": "path",
+        "value": "nix/lib/deployments.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39c34d54697b",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/common.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39c5519d5258",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/systemd.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39c6239e8c5b",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/launchd.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39c7aeb8b7c3",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/dev.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+      "link": {
+        "kind": "path",
+        "value": "nix/modules/layer.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d0b6c17188",
+      "link": {
+        "kind": "path",
+        "value": "nix/modules/controller.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d2d247b360",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-plan/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-nix/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d62a06c16d",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-git/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d8490fe381",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-tailscale/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39e46587e10a",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-api/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39db78e2453d",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/src/exec.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39dcc303cc37",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/src/quote.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39dec329859b",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/src/backends.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/src/app.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-activate/src/guard.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-controller/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39e88d7f3076",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-controller/src/store.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-controller/src/release.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ed137ff0db",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-controller/src/server.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ee69999e7d",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-controller/src/identity.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard-agent/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39f9782cce7b",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/plan.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39fafc18cbcc",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/deploy.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39fc074b76c4",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/check.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39fd60e1424b",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/dev.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ffec20e387",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/controller.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ffec20e387",
+      "link": {
+        "kind": "path",
+        "value": "crates/jacquard/src/commands/agent.rs"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "link": {
+        "kind": "path",
+        "value": "nix/tests/**"
+      }
+    },
+    {
+      "op": "node.add",
+      "id": "01a10b00-0434-755e-8770-282f7423d497",
+      "parent": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "name": "Examples",
+      "kind": "component",
+      "intent": "A sample app project (hello-app, with its manifest) and a deployments repo placing it: the fixtures the app-deploy VM test renders, and a template for real projects.",
+      "status": "done"
+    },
+    {
+      "op": "milestone.assign",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4",
+      "node": "01a10b00-0434-755e-8770-282f7423d497",
+      "on": true
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10b00-0434-755e-8770-282f7423d497",
+      "link": {
+        "kind": "path",
+        "value": "examples/**"
+      }
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a41d2fa278",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "removed"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-0434-755e-8770-2830d20a7f02",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Destinations are NixOS, NixOS-WSL, nix-darwin and standalone Nix on any systemd Linux or macOS: apps need only Nix, an init system Jacquard can drive (systemd or launchd) and the agent, not NixOS. NixOS, NixOS-WSL and nix-darwin deploy their full system; other systemd Linux machines (Ubuntu, Debian, Raspberry Pi OS, Ubuntu-on-WSL, a VPS) and macOS with Nix only get a home unit (system-manager later); macOS runs native apps only."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39ee69999e7d",
+      "text": "Who is calling: Tailscale WhoIs maps the connection to a fleet machine (or a static source-IP allowlist without a tailnet); agent routes require the caller to be the machine named, and status is open to loopback and fleet machines. Checking WhoIs tags against the plan is still to come."
+    },
+    {
+      "op": "milestone.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39986fe9dc98",
+      "status": "done"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e46587e10a",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39ac483e32a0"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d48f1cd613"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d95289f524"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39e46587e10a"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d48f1cd613"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d8490fe381"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39e46587e10a"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d48f1cd613"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d95289f524"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39f442f0e416"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d48f1cd613"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d2d247b360"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "depends_on",
+      "to": "01a10afe-f5e3-7798-a5ba-39d8490fe381"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39ac483e32a0"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39c34d54697b"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39b396fdf1ad"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39f8908fbb01"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39d0b6c17188",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "kind": "uses",
+      "to": "01a10b00-0434-755e-8770-282f7423d497"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39d0b6c17188"
+    },
+    {
+      "op": "node.unrelate",
+      "from": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39ac483e32a0"
+    },
+    {
+      "op": "node.unrelate",
+      "from": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39f8908fbb01"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39ed137ff0db",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39e88d7f3076"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39ed137ff0db",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39ee69999e7d"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39e88d7f3076"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39db78e2453d",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39dcc303cc37"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39dec329859b",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39db78e2453d"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39db78e2453d"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39dec329859b"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39db78e2453d"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39dec329859b"
+    },
+    {
+      "op": "node.relate",
+      "from": "01a10afe-f5e3-7798-a5ba-39fd60e1424b",
+      "kind": "uses",
+      "to": "01a10afe-f5e3-7798-a5ba-39fc074b76c4"
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "check": {
+        "kind": "test",
+        "name": "clippy",
+        "run": "cargo clippy --workspace --all-targets -- -D warnings",
+        "code": "crates/**",
+        "notes": "CI lint job; warnings denied."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "check": {
+        "kind": "test",
+        "name": "fmt",
+        "run": "cargo fmt --all --check",
+        "code": "crates/**",
+        "notes": "CI lint job."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "check": {
+        "kind": "test",
+        "name": "nix flake check",
+        "run": "nix flake check -L",
+        "code": "nix/tests/**",
+        "notes": "CI nix job (ubuntu, macos): every flake check below. Needs Nix; on Windows run inside NixOS-WSL. The VM tests need x86_64-linux with KVM."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39d2d247b360",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-plan",
+        "run": "cargo test -p jacquard-plan",
+        "code": "crates/jacquard-plan/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-nix",
+        "run": "cargo test -p jacquard-nix",
+        "code": "crates/jacquard-nix/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39d8490fe381",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-tailscale",
+        "run": "cargo test -p jacquard-tailscale",
+        "code": "crates/jacquard-tailscale/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-activate",
+        "run": "cargo test -p jacquard-activate",
+        "code": "crates/jacquard-activate/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39e46587e10a",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-api",
+        "run": "cargo test -p jacquard-api",
+        "code": "crates/jacquard-api/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-controller",
+        "run": "cargo test -p jacquard-controller",
+        "code": "crates/jacquard-controller/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard-agent",
+        "run": "cargo test -p jacquard-agent",
+        "code": "crates/jacquard-agent/**",
+        "notes": "tests/api.rs runs the agent's client against a real controller server on loopback."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "check": {
+        "kind": "test",
+        "name": "cargo test -p jacquard",
+        "run": "cargo test -p jacquard",
+        "code": "crates/jacquard/src/**"
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests",
+        "run": "nix build .#checks.x86_64-linux.lib-tests -L",
+        "code": "nix/tests/default.nix",
+        "notes": "Pure eval of machinesFromFlake against fake configurations (harness.nix)."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests-nixos",
+        "run": "nix build .#checks.x86_64-linux.lib-tests-nixos -L",
+        "code": "nix/tests/nixos.nix",
+        "notes": "machinesFromFlake against real nixosSystem configurations; Linux only."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39ac483e32a0",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests-apps",
+        "run": "nix build .#checks.x86_64-linux.lib-tests-apps -L",
+        "code": "nix/tests/apps.nix",
+        "notes": "Manifest schema errors, placeholders, the port lock, wiring and golden renderer output."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39fafc18cbcc",
+      "check": {
+        "kind": "test",
+        "name": "push-deploy",
+        "run": "nix build .#checks.x86_64-linux.push-deploy -L",
+        "code": "nix/tests/push-deploy.nix",
+        "notes": "NixOS VM test (KVM): deploy --push of a layered config, and the connectivity guard rolling back a config that drops SSH."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39e5ca104129",
+      "check": {
+        "kind": "test",
+        "name": "pull-deploy",
+        "run": "nix build .#checks.x86_64-linux.pull-deploy -L",
+        "code": "nix/tests/pull-deploy.nix",
+        "notes": "NixOS VM test (KVM): controller + agent; signed cache, convergence, guard rollback, offline catch-up. Releases are injected with --store-path."
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "check": {
+        "kind": "test",
+        "name": "app-deploy",
+        "run": "nix build .#checks.x86_64-linux.app-deploy -L",
+        "code": "nix/tests/app-deploy.nix",
+        "notes": "NixOS VM test (KVM): the hello example app hardened, state across generations, secret, health rollback, --rollback; a fake tailscale records ingress."
+      }
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecb-77ef-a419-c3dedc6fa6b4",
+      "node": "01a10afe-f5e3-7798-a5ba-39d0b6c17188",
+      "text": "The fleet cache is harmonia, not Rust",
+      "why": "The controller module runs harmonia, which serves the controller's store and signs paths on the fly; agents point at it with services.jacquard.agent.cache. Nothing in jacquard-controller implements a cache.",
+      "rests_on": [
+        {
+          "of": "design:Jacquard / Modules / Controller module",
+          "at": "fp:c4514dee3b57",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:nix/modules/controller.nix",
+          "at": "fp:0571e90d1d3e",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:crates/jacquard-controller/src/lib.rs",
+          "at": "fp:e0f0b3d8c986",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecb-77ef-a419-c3df69a51b07",
+      "node": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "text": "The binary evaluates the Nix library it shipped with",
+      "why": "lib_flake.rs finds jacquard.lib from --jacquard-flake / $JACQUARD_FLAKE at run time, else JACQUARD_FLAKE baked in at build time (the Nix package points it at a store path holding this revision's flake.nix, flake.lock and nix/), else the checkout for cargo builds. So an installed binary and the Nix library never drift apart.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard/src/lib_flake.rs",
+          "at": "fp:6f3deed98cb3",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:flake.nix",
+          "at": "fp:8d7eb97f4b66",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecb-77ef-a419-c3e0890e0cf3",
+      "node": "01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+      "text": "An argv-only process runner wraps the nix CLI",
+      "why": "jacquard-nix runs nix through one process runner that takes argv arrays (never a shell string), with timeouts via wait-timeout; eval, build, copy and flake metadata are typed wrappers over it (commit f5dade3).",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-nix/src/process.rs",
+          "at": "fp:c0b207f63d8c",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:crates/jacquard-nix/src/nix.rs",
+          "at": "fp:d30f78c02085",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecc-7491-adc4-0920e5c419b7",
+      "node": "01a10afe-f5e3-7798-a5ba-39d2d247b360",
+      "text": "Plan maps are ordered, so rendering and diffs are deterministic",
+      "why": "Every map in the plan model is an indexmap::IndexMap, so iteration, rendering and diffs follow the plan's own order (commit e37bcda).",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-plan/src/lib.rs",
+          "at": "fp:c53f4e167e47",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:crates/jacquard-plan/src/model.rs",
+          "at": "fp:d030cb810fea",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecc-7491-adc4-092141e40fdf",
+      "node": "01a10afe-f5e3-7798-a5ba-39e88d7f3076",
+      "text": "Short-lived SQLite connections per thread, WAL and a busy timeout",
+      "why": "The poller, the HTTP handlers (a thread each) and `jacquard controller release` in another process share one database file; each opens its own short-lived connection, with WAL and a busy timeout (commit c88eb70).",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/store.rs",
+          "at": "fp:e6e7e2e5c883",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecc-7491-adc4-09221b8300c2",
+      "node": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "text": "VM tests inject prebuilt closures instead of evaluating in the VM",
+      "why": "Evaluating a flake inside a NixOS VM test would need nixpkgs offline, so push-deploy, pull-deploy and app-deploy hand prebuilt closures in (--store-path, `jacquard controller release --store-path`), the allowlist replaces WhoIs and a fake tailscale records ingress. Polling, evaluation and real tailscaled are therefore not VM-tested; they rest on unit tests.",
+      "rests_on": [
+        {
+          "of": "code:nix/tests/push-deploy.nix",
+          "at": "fp:6de41fe2abff",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:nix/tests/pull-deploy.nix",
+          "at": "fp:151107a07c0e",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:nix/tests/app-deploy.nix",
+          "at": "fp:63dfdb9bd59b",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a10b00-cecc-7491-adc4-0923a01d5abf",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Workspace lints deny unsafe code and warn on unwrap and printing",
+      "why": "Cargo.toml's workspace lints deny unsafe_code and warn on unwrap_used, print_stdout/print_stderr, dbg_macro and todo; CI runs clippy with warnings denied. Edition 2024 with MSRV 1.85; the dev toolchain is pinned to 1.98.1 in rust-toolchain.toml.",
+      "rests_on": [
+        {
+          "of": "code:Cargo.toml",
+          "at": "fp:fd9243acb839",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:rust-toolchain.toml",
+          "at": "fp:a21969331ca8",
+          "checked": "2026-10-05"
+        },
+        {
+          "of": "code:.github/workflows/ci.yml",
+          "at": "fp:f87deaa2f026",
+          "checked": "2026-10-05"
+        }
+      ]
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.create",
+        "id": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "name": "Crates",
+        "scope": "crates"
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-plan",
+          "path": "crates/jacquard-plan",
+          "role": "plan schema, validation, diff"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d2d247b360",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-nix",
+          "path": "crates/jacquard-nix",
+          "role": "nix CLI wrappers, flake.lock, port lock"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d48f1cd613",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218725ffd97e",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-git",
+          "path": "crates/jacquard-git",
+          "role": "worktrees, commits, rebase-or-abort",
+          "state": "stub"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d62a06c16d",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21887760844a",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-tailscale",
+          "path": "crates/jacquard-tailscale",
+          "role": "LocalAPI WhoIs"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d8490fe381",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-activate",
+          "path": "crates/jacquard-activate",
+          "role": "activators, executors, guard, ingress"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d95289f524",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218abdb6c784",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-api",
+          "path": "crates/jacquard-api",
+          "role": "HTTP API types"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e46587e10a",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-controller",
+          "path": "crates/jacquard-controller",
+          "role": "releases, SQLite, HTTP, identity"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "node_type": "crate",
+        "props": {
+          "label": "jacquard-agent",
+          "path": "crates/jacquard-agent",
+          "role": "poll loop, guarded activation, reports"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39f442f0e416",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "node_type": "binary",
+        "props": {
+          "label": "jacquard",
+          "path": "crates/jacquard",
+          "role": "the one binary: CLI, controller, agent"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218e39ed2141",
+        "from": "01a10b03-16e7-70ae-90d5-218abdb6c784",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-218fe82116ae",
+        "from": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2190195367d9",
+        "from": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "to": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2191e73cf6fc",
+        "from": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2192dc700f0b",
+        "from": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "to": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2193311dd104",
+        "from": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "to": "01a10b03-16e7-70ae-90d5-218abdb6c784",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219480caffff",
+        "from": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "to": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21955894e2c4",
+        "from": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21961edc3b2b",
+        "from": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "to": "01a10b03-16e7-70ae-90d5-21887760844a",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21975f8ce427",
+        "from": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "to": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2198bb7e4116",
+        "from": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "to": "01a10b03-16e7-70ae-90d5-218abdb6c784",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-2199dd026905",
+        "from": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "to": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219aec23c25f",
+        "from": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219b4a66d821",
+        "from": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "to": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "edge_type": "dev_depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219c7ed9aab0",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-2189178c1ce4",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219dc5a21738",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-218cfae0670e",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219e46ff2936",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-218b2dc1d56d",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-219f9036c732",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-21862ae361d9",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21a0837fe1cf",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-21859b2ef7e2",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-2184fdb762fe",
+        "id": "01a10b03-16e7-70ae-90d5-21a1b63ec983",
+        "from": "01a10b03-16e7-70ae-90d5-218d400ed327",
+        "to": "01a10b03-16e7-70ae-90d5-21887760844a",
+        "edge_type": "depends_on",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.create",
+        "id": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "name": "Pipeline",
+        "scope": "dataflow"
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a3abeeee65",
+        "node_type": "source",
+        "props": {
+          "label": "Machine source",
+          "what": "dotfiles flake: nixosConfigurations, darwinConfigurations",
+          "written_by_jacquard": false
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a4f51857be",
+        "node_type": "source",
+        "props": {
+          "label": "Deployments repo",
+          "what": "vg-deployments: placement, machines, secrets, jacquard.lock, app inputs",
+          "written_by_jacquard": true
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a5d38883a1",
+        "node_type": "source",
+        "props": {
+          "label": "App project",
+          "what": "a project flake: packages + jacquardApps.<name> manifest"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39b396fdf1ad",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a6bb16933f",
+        "node_type": "stage",
+        "props": {
+          "built": "partial: machine source polled; deployments source not yet",
+          "how": "poll locked refs (default) or Funnel webhook",
+          "label": "Trigger"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a76dc44657",
+        "node_type": "stage",
+        "props": {
+          "built": "planned (M4)",
+          "how": "clean worktree, nix flake update <input>, stage guard",
+          "label": "Update"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39efc40a1608",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a89f9d289e",
+        "node_type": "stage",
+        "props": {
+          "built": "yes",
+          "how": "nix eval --json per machine, layered; drvPath diff",
+          "label": "Evaluate"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d2d247b360",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21a9baf9f431",
+        "node_type": "stage",
+        "props": {
+          "built": "yes (local builds); remote builder dispatch not yet",
+          "how": "affected units on the controller and remote builders",
+          "label": "Build"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21aaf30b5bbd",
+        "node_type": "stage",
+        "props": {
+          "built": "partial: regression-only per machine; approvals and waves M4",
+          "how": "regression-only; lock commit; policy auto/approve/manual, waves",
+          "label": "Gate"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39f1f4cd5916",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21ab22cacfb3",
+        "node_type": "artifact",
+        "props": {
+          "label": "Release",
+          "what": "immutable (machine rev, deployments rev) + plan + store paths, in SQLite"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e88d7f3076",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21ac6355f69f",
+        "node_type": "artifact",
+        "props": {
+          "label": "Fleet cache",
+          "what": "harmonia, signs the controller's store"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d0b6c17188",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21adc2708693",
+        "node_type": "stage",
+        "props": {
+          "built": "yes",
+          "how": "agent long-polls GET /api/v1/desired/<m>; nix build <path> substitutes from the cache",
+          "label": "Deliver"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39ed137ff0db",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21ae8582d0ec",
+        "node_type": "stage",
+        "props": {
+          "built": "yes for nixos and app units; agent kind planned",
+          "how": "agent, system, postgres, apps; connectivity guard on system",
+          "label": "Activate"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39d95289f524",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21aff44619b5",
+        "node_type": "stage",
+        "props": {
+          "built": "yes",
+          "how": "platform checks, app health probes; roll back the failed unit",
+          "label": "Verify"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39f442f0e416",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b09f02cb17",
+        "node_type": "stage",
+        "props": {
+          "built": "yes",
+          "how": "POST /api/v1/report: generation, timings, health, log excerpt",
+          "label": "Report"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39f442f0e416",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b17e4d4d45",
+        "node_type": "stage",
+        "props": {
+          "built": "yes",
+          "how": "jacquard deploy --push over Tailscale SSH: same activator and guard",
+          "label": "Push deploy"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39fafc18cbcc",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b21b718356",
+        "from": "01a10b03-16e7-70ae-90d5-21a3abeeee65",
+        "to": "01a10b03-16e7-70ae-90d5-21a6bb16933f",
+        "edge_type": "feeds",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b3a0f30613",
+        "from": "01a10b03-16e7-70ae-90d5-21a4f51857be",
+        "to": "01a10b03-16e7-70ae-90d5-21a6bb16933f",
+        "edge_type": "feeds",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b48be67e2a",
+        "from": "01a10b03-16e7-70ae-90d5-21a5d38883a1",
+        "to": "01a10b03-16e7-70ae-90d5-21a4f51857be",
+        "edge_type": "input_of",
+        "props": {
+          "how": "flake input bumped in the deployments lock"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b5c453b3a8",
+        "from": "01a10b03-16e7-70ae-90d5-21a6bb16933f",
+        "to": "01a10b03-16e7-70ae-90d5-21a76dc44657",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b69240960a",
+        "from": "01a10b03-16e7-70ae-90d5-21a76dc44657",
+        "to": "01a10b03-16e7-70ae-90d5-21a89f9d289e",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b7fd519c02",
+        "from": "01a10b03-16e7-70ae-90d5-21a6bb16933f",
+        "to": "01a10b03-16e7-70ae-90d5-21a89f9d289e",
+        "edge_type": "next",
+        "props": {
+          "when": "a pushed revision, no bump"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b8c305af1d",
+        "from": "01a10b03-16e7-70ae-90d5-21a89f9d289e",
+        "to": "01a10b03-16e7-70ae-90d5-21a9baf9f431",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21b92a31450e",
+        "from": "01a10b03-16e7-70ae-90d5-21a9baf9f431",
+        "to": "01a10b03-16e7-70ae-90d5-21ac6355f69f",
+        "edge_type": "writes",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21ba724c8ff9",
+        "from": "01a10b03-16e7-70ae-90d5-21a9baf9f431",
+        "to": "01a10b03-16e7-70ae-90d5-21aaf30b5bbd",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21bbdc286646",
+        "from": "01a10b03-16e7-70ae-90d5-21aaf30b5bbd",
+        "to": "01a10b03-16e7-70ae-90d5-21ab22cacfb3",
+        "edge_type": "writes",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21bc7d8064cf",
+        "from": "01a10b03-16e7-70ae-90d5-21aaf30b5bbd",
+        "to": "01a10b03-16e7-70ae-90d5-21a4f51857be",
+        "edge_type": "writes",
+        "props": {
+          "what": "the bumped flake.lock, after eval and build succeed"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21bd3cfeb337",
+        "from": "01a10b03-16e7-70ae-90d5-21ab22cacfb3",
+        "to": "01a10b03-16e7-70ae-90d5-21adc2708693",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21be2cd2e590",
+        "from": "01a10b03-16e7-70ae-90d5-21ac6355f69f",
+        "to": "01a10b03-16e7-70ae-90d5-21adc2708693",
+        "edge_type": "feeds",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21bfb55a7f74",
+        "from": "01a10b03-16e7-70ae-90d5-21adc2708693",
+        "to": "01a10b03-16e7-70ae-90d5-21ae8582d0ec",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21c0bdaeda3a",
+        "from": "01a10b03-16e7-70ae-90d5-21ae8582d0ec",
+        "to": "01a10b03-16e7-70ae-90d5-21aff44619b5",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21c1d30ddcea",
+        "from": "01a10b03-16e7-70ae-90d5-21aff44619b5",
+        "to": "01a10b03-16e7-70ae-90d5-21b09f02cb17",
+        "edge_type": "next",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21a2c234e835",
+        "id": "01a10b03-16e7-70ae-90d5-21c296021f87",
+        "from": "01a10b03-16e7-70ae-90d5-21b17e4d4d45",
+        "to": "01a10b03-16e7-70ae-90d5-21ae8582d0ec",
+        "edge_type": "next",
+        "props": {
+          "when": "bootstrap, recovery, no controller"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.create",
+        "id": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "name": "Owners",
+        "scope": "schemas"
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e7-70ae-90d5-21c4e977cfb3",
+        "node_type": "owner",
+        "props": {
+          "declares": "how to build the app (plain Nix)",
+          "label": "Build",
+          "lives_in": "the project's flake packages",
+          "never_mentions": "anything about deployment"
+        },
+        "ref": "code:Jacquard/examples/hello-app/package.nix",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f85cc274e8b",
+        "node_type": "owner",
+        "props": {
+          "declares": "processes, named endpoints, needs, state, routes, platforms",
+          "label": "App manifest",
+          "lives_in": "the project's flake output jacquardApps.<name>",
+          "never_mentions": "machines, ports, hostnames, exposure, runtime, other apps' internals"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39b396fdf1ad",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f86a3b753e5",
+        "node_type": "owner",
+        "props": {
+          "declares": "machine, runtime, exposure, secret values, policy",
+          "label": "Placement",
+          "lives_in": "the deployments repo",
+          "never_mentions": "how an app works inside"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f875bafa7dd",
+        "node_type": "owner",
+        "props": {
+          "declares": "OS, users, system config",
+          "label": "Machine",
+          "lives_in": "the machine source (dotfiles)",
+          "never_mentions": "apps"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f88581cfbac",
+        "node_type": "owner",
+        "props": {
+          "declares": "assigned ports, provisioned needs, rendered units, ingress, validation",
+          "label": "Jacquard"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39ac483e32a0",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f89b87d7217",
+        "from": "01a10b03-16e8-72fc-8b5e-5f85cc274e8b",
+        "to": "01a10b03-16e7-70ae-90d5-21c4e977cfb3",
+        "edge_type": "names",
+        "props": {
+          "what": "packages by name"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8abe5d8a15",
+        "from": "01a10b03-16e8-72fc-8b5e-5f86a3b753e5",
+        "to": "01a10b03-16e8-72fc-8b5e-5f85cc274e8b",
+        "edge_type": "places",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8b3c3fc711",
+        "from": "01a10b03-16e8-72fc-8b5e-5f86a3b753e5",
+        "to": "01a10b03-16e8-72fc-8b5e-5f875bafa7dd",
+        "edge_type": "names",
+        "props": {
+          "what": "machines by name only, never imported"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8c088c7ec4",
+        "from": "01a10b03-16e8-72fc-8b5e-5f88581cfbac",
+        "to": "01a10b03-16e8-72fc-8b5e-5f85cc274e8b",
+        "edge_type": "reads",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8dbac75979",
+        "from": "01a10b03-16e8-72fc-8b5e-5f88581cfbac",
+        "to": "01a10b03-16e8-72fc-8b5e-5f86a3b753e5",
+        "edge_type": "reads",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e7-70ae-90d5-21c3d8b5c025",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8e83fe5e41",
+        "from": "01a10b03-16e8-72fc-8b5e-5f88581cfbac",
+        "to": "01a10b03-16e8-72fc-8b5e-5f875bafa7dd",
+        "edge_type": "reads",
+        "props": {
+          "writes": false
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.create",
+        "id": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "name": "Units",
+        "scope": "units"
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f90b8077073",
+        "node_type": "unit",
+        "props": {
+          "built": "nixos yes; darwin untested",
+          "from": "machine source",
+          "label": "system",
+          "profile": "system profile",
+          "runs_as": "root"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39dec329859b",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f9159907f5d",
+        "node_type": "unit",
+        "props": {
+          "built": "yes",
+          "from": "machine source (standalone home-manager)",
+          "label": "home",
+          "profile": "home-manager generations",
+          "runs_as": "the user"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39dec329859b",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f92f121424e",
+        "node_type": "unit",
+        "props": {
+          "built": "planned",
+          "from": "Jacquard",
+          "label": "agent",
+          "profile": "/nix/var/nix/profiles/jacquard/agent",
+          "runs_as": "root"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39e3f34d3af3",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f93ee7d1d91",
+        "node_type": "unit",
+        "props": {
+          "built": "yes (native systemd)",
+          "from": "deployments source",
+          "label": "app:<name>",
+          "profile": "/nix/var/nix/profiles/jacquard/apps/<app>",
+          "runs_as": "root, dropping to the app user"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.node.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f94d5fd0255",
+        "node_type": "host",
+        "props": {
+          "label": "Jacquard layer",
+          "what": "agent + app host, via extendModules (NixOS)"
+        },
+        "ref": "tend/node/01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f956295f64b",
+        "from": "01a10b03-16e8-72fc-8b5e-5f92f121424e",
+        "to": "01a10b03-16e8-72fc-8b5e-5f90b8077073",
+        "edge_type": "activates_before",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f9652cf0e28",
+        "from": "01a10b03-16e8-72fc-8b5e-5f90b8077073",
+        "to": "01a10b03-16e8-72fc-8b5e-5f93ee7d1d91",
+        "edge_type": "activates_before",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f970ae1db46",
+        "from": "01a10b03-16e8-72fc-8b5e-5f94d5fd0255",
+        "to": "01a10b03-16e8-72fc-8b5e-5f93ee7d1d91",
+        "edge_type": "links",
+        "props": {
+          "what": "units into /run/systemd/system; re-decrypts secrets after reboot"
+        },
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "graph",
+      "change": {
+        "type": "graph.edge.add",
+        "graph": "01a10b03-16e8-72fc-8b5e-5f8fa9df9b00",
+        "id": "01a10b03-16e8-72fc-8b5e-5f986701fcad",
+        "from": "01a10b03-16e8-72fc-8b5e-5f94d5fd0255",
+        "to": "01a10b03-16e8-72fc-8b5e-5f92f121424e",
+        "edge_type": "installs",
+        "props": {},
+        "source": {
+          "kind": "stated"
+        }
+      }
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86cca2217315",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39cf015b5d45"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86cca2217315",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86cfd2a8896c",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39dec329859b",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e3f34d3af3",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39db78e2453d"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86cfd2a8896c",
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86d1c3d2a08c",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86d1c3d2a08c",
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86d2ebaf743b",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39fafc18cbcc",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39af7c3fd6e9"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86d2ebaf743b",
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86d3ccac98ce",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d8490fe381",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ee69999e7d"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86d3ccac98ce",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86d44e38afc1",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e88d7f3076"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86d44e38afc1",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86d880379b33",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a015df91c29"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86da49509eb5",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e3f34d3af3",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f442f0e416"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86da49509eb5",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86dbabae9667",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39af7c3fd6e9"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86dbabae9667",
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86e3affd84b0",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86e3affd84b0",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86e6ca545e62",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a0082b5380d"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86e6ca545e62",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86e7185db0f1",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86e7185db0f1",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86e88bf5a06a",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86e88bf5a06a",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86e9f79d416a",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ccb38f9cc8",
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a03d719e14b",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39df9a0d1e01"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86e9f79d416a",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86eacb2a80dd",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b396fdf1ad"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86eacb2a80dd",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86eb0e9e83d1",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39efc40a1608",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86eb0e9e83d1",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86ec81401710",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39efc40a1608"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86ec81401710",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86ed161e55a9",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39efc40a1608",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d2d247b360"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86ed161e55a9",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86ee40cdeba3",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d62a06c16d",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39efc40a1608"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86ee40cdeba3",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86eff76cac94",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f1f4cd5916"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86eff76cac94",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f05871aabf",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c8f735baa4"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f05871aabf",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f10ed0313d",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c97049836d"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f10ed0313d",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f2feb78387",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ca0f600af7"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f2feb78387",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f34c26e04a",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c0487f9b4a"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f34c26e04a",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f41b55f2d0",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c14106a2ac"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f41b55f2d0",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f5f5611d74",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c2cb37bcfa"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f5f5611d74",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f60f177fad",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39fd60e1424b",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c8f735baa4"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f60f177fad",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f7fd738bee",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e46587e10a",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ed137ff0db",
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a0265449302"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f7fd738bee",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399e15e1dea5"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f8e980c2d2",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a0507e714bc"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f8e980c2d2",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399e15e1dea5"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86f98c73422d",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f24cb03691",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d48f1cd613"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86f98c73422d",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86faf956ba27",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f24cb03691"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86faf956ba27",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86fb42117771",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a03d719e14b"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86fb42117771",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86fca7d4c94c",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e14f3ec892",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86fca7d4c94c",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86fd1f194016",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a07ff1c6619",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ee69999e7d"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86fd1f194016",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86fe925938f3",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a0aa52ead2f"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86fe925938f3",
+      "milestone": "01a10afe-f5e3-7798-a5ba-39a065c6bf8c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-86ffedd83e02",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f35f57b3b5"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-86ffedd83e02",
+      "milestone": "01a10afe-f5e3-7798-a5ba-39a065c6bf8c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-870054b92957",
+      "title": null,
+      "body": null,
+      "by": null,
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e46587e10a"
+      ]
+    },
+    {
+      "op": "todo.milestone",
+      "id": "01a10aed-2a88-7394-9336-870054b92957",
+      "milestone": "01a10afe-f5e3-7798-a5ba-39a065c6bf8c"
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-870126d667cc",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.1): vgnixmini if it stays on, otherwise a Raspberry Pi or VPS on the tailnet. Push mode works without one.",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d0b6c17188"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-8702b8ebaf7d",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.2): darwinSystem results expose extendModules (seen on vgmacbook); whether the layer composes cleanly through it is still to verify. Plist coexistence is the fallback.",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39cf015b5d45"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-8703fa6429e7",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.3): podman (proposed: daemonless, systemd-friendly), docker when a machine already has it, or both.",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c8f735baa4",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ca0f600af7"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-870442fa12fc",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.4): whether Tailscale Services is available on the tailnet plan; the path-based fallback covers it otherwise.",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-8705c9131cba",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.5): major-version upgrades of the built-in Postgres: dump and restore by Jacquard, or manual?",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c0487f9b4a"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-87061077b8db",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.6): a lan exposure level for devices not on the tailnet, through a small Caddy ingress later?",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108"
+      ]
+    },
+    {
+      "op": "todo.update",
+      "id": "01a10aed-2a88-7394-9336-87079ded8cd8",
+      "title": null,
+      "body": "Open question (DESIGN.md §22.8): when the Mac is offline, queue darwin builds (proposed), or build on the Mac itself at activation.",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ]
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a0f8221277",
+      "title": "Add `tend: <node path>` lines to module doc comments",
+      "body": "The crates' module docs say what each module is for but name no design node; add a `tend:` line to each lib.rs and the modules that carry a feature (exec, quote, backends, app, guard, store, release, server, identity, the command modules) and the Nix files' header comments, then re-run impl_score.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a1ef2fb71b",
+      "title": "launchd renderer: `after` ordering and darwin app activation",
+      "body": "launchd output is pure-eval tested only: no `after` ordering, and the app activator doesn't activate apps on darwin yet (DESIGN.md §10.4).",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c6239e8c5b",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39df9a0d1e01"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399b35e20db4"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a27ab16aa6",
+      "title": "Connectivity guard for darwin and home-manager units",
+      "body": "The guard covers nixos units only; darwin (untested) and home-manager units activate without one (DESIGN.md §13.8).",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e292172e49",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39dec329859b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a39f5daa2b",
+      "title": "Push mode: roll back on failed health",
+      "body": "Push mode reports health (`systemctl is-system-running`) but doesn't roll back on it, unlike the agent (DESIGN.md §13.8 vs §13.6).",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39fafc18cbcc"
+      ],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a4227c0bb3",
+      "title": "Dispatch builds to remote builders by system; partial releases when a builder is offline",
+      "body": "The controller builds affected units locally; dispatch to fleet remote builders by system (vgkraken x86_64-linux, vgmacbook aarch64-darwin) and holding back only the machines whose builder is offline are not built (DESIGN.md §13.4).",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b04-581a-7609-86c3-04a52af0f558",
+      "title": "Tests for jacquard-git once it has code",
+      "body": "jacquard-git is a doc-comment stub with no tests and no check; give it a `cargo test -p jacquard-git` check when worktrees, commits and rebase-or-abort land.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39d62a06c16d"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399c20227a1c"
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "clippy.toml"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".gitignore"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".gitattributes"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".mcp.json"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "README.md"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "DESIGN.md"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "AGENTS.md"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": "CLAUDE.md"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".claude/**"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "link": {
+        "kind": "path",
+        "value": ".tend/**"
+      }
+    },
+    {
+      "op": "claim.check",
+      "id": "01a10afe-f5e3-7798-a5ba-39a85b01d669",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "check": {
+        "forbid_pattern": [
+          "Command::new\\(\"(/bin/)?(ba|da|z)?sh\"\\)"
+        ]
+      }
+    },
+    {
+      "op": "milestone.assign",
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73",
+      "node": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "on": false
+    },
+    {
+      "op": "todo.add",
+      "id": "01a10b05-a470-77e6-8274-6fe5a32a0896",
+      "title": "Choose the project's license",
+      "body": "design_review's baseline check license.chosen: no [license] in .tend/extends.toml and no license field in Cargo.toml. `tend baseline license choose` (the baseline's default combo otherwise).",
+      "by": "user",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1791186299587,
+  "from_draft": "01a10aee-0a15-7139-b4f4-29d71777a349",
+  "origin": {
+    "harness": "claude-code 2.1.289",
+    "session": "09ef00ce-5d90-4ddd-ac40-4d5644f904a5",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "3d48bd7",
+    "tend": "tend 0.1.0"
+  }
+}

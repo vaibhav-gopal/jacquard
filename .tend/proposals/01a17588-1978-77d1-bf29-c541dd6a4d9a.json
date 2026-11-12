@@ -1,0 +1,61 @@
+{
+  "id": "01a17588-1978-77d1-bf29-c541dd6a4d9a",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "rusqlite 0.41 (faab230) raised the workspace MSRV; the lints claim still holds.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecc-7491-adc4-0923a01d5abf",
+      "rests_on": [
+        {
+          "of": "code:Cargo.toml",
+          "at": "fp:186b0151a5ea",
+          "checked": "2026-10-26"
+        },
+        {
+          "of": "code:rust-toolchain.toml",
+          "at": "fp:a21969331ca8",
+          "checked": "2026-10-26"
+        },
+        {
+          "of": "code:.github/workflows/ci.yml",
+          "at": "fp:de3cebc8323b",
+          "checked": "2026-10-26"
+        }
+      ],
+      "note": "Still holds after faab230; the MSRV in its reasoning is now 1.89 (rusqlite 0.41), not 1.85."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a17588-0c52-76d5-b1c7-c17b73941736",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "MSRV 1.89 for rusqlite 0.41",
+      "why": "rusqlite 0.41 (libsqlite3-sys 0.39) requires Rust 1.89. Jacquard isn't published as a crate, and every build uses a newer compiler (rust-toolchain.toml pins 1.98; crane builds with nixpkgs' rustc, 1.95 today), so the MSRV moved up instead of holding rusqlite back. 1.89 also allows let-chains, which clippy now prefers.",
+      "rests_on": [
+        {
+          "of": "code:Cargo.toml",
+          "at": "fp:186b0151a5ea",
+          "checked": "2026-10-26"
+        }
+      ]
+    }
+  ],
+  "at": 1792973216120,
+  "from_draft": "01a16ba9-3fb5-767a-9a46-8bcf2dd8e341",
+  "origin": {
+    "harness": "claude-code 2.1.310",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "faab230",
+    "tend": "tend 0.1.0"
+  }
+}

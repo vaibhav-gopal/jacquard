@@ -1,0 +1,10 @@
+{
+  "id": "01a122c0-76fc-7000-81f7-b32b1657a7ff",
+  "proposal": "01a122bf-ebe8-7745-8ed4-b216a13bdb86",
+  "event": {
+    "kind": "accepted",
+    "batch": "01a122c0-76fc-736d-aff6-49c2fb236944",
+    "by": "user",
+    "at": 1791584401148
+  }
+}

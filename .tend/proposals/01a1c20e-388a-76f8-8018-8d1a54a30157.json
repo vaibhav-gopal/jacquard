@@ -1,0 +1,34 @@
+{
+  "id": "01a1c20e-388a-76f8-8018-8d1a54a30157",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "News reviewed: 4 item(s)",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a1c20e-3888-745f-9165-f1fee19c1e23",
+      "title": "Render the baseline again for licensing: LICENSE.md (rendered 2026-10-25) predates combos.toml's change of 2026-10-31; a render after it (Weft's) says the project takes no contributions, where Jacquard's still carries the MIT-0/DCO contribution terms",
+      "body": "Jacquard's combo (library) is unchanged, but its rendered LICENSE.md is older than the change and differs from a current render.",
+      "by": "agent",
+      "refs": [
+        "doc:licensing/combos.toml"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1794257074314,
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "hubcall 1",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "44f0aaf",
+    "tend": "tend 0.1.0",
+    "via": "hub"
+  }
+}

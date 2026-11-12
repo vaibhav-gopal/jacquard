@@ -1,0 +1,43 @@
+{
+  "id": "01a15aff-3008-77df-9012-109205147d66",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "A stale decision re-read against Cargo.toml: its workspace lints are as decided.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "journal.reaffirm",
+      "id": "01a10b00-cecc-7491-adc4-0923a01d5abf",
+      "rests_on": [
+        {
+          "of": "code:Cargo.toml",
+          "at": "fp:4dcafe50770a",
+          "checked": "2026-10-20"
+        },
+        {
+          "of": "code:rust-toolchain.toml",
+          "at": "fp:a21969331ca8",
+          "checked": "2026-10-20"
+        },
+        {
+          "of": "code:.github/workflows/ci.yml",
+          "at": "fp:f87deaa2f026",
+          "checked": "2026-10-20"
+        }
+      ],
+      "note": "Cargo.toml still denies unsafe_code and warns on unwrap, printing, dbg and todo; edition 2024, MSRV 1.85"
+    }
+  ],
+  "at": 1792528035848,
+  "from_draft": "01a15aff-199f-765f-ba22-eccc095a4b62",
+  "origin": {
+    "harness": "mcp-call 1",
+    "session": "09ef00ce-5d90-4ddd-ac40-4d5644f904a5",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "e76f37b",
+    "tend": "tend 0.1.0"
+  }
+}

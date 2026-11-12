@@ -1,0 +1,39 @@
+{
+  "id": "01a16baa-d744-74d5-95ff-fc19106e0399",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "Record why the VM tests can't run locally and what they wait on.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "journal.add",
+      "id": "01a16baa-cc1c-76ab-a36b-e0b7a07cb933",
+      "kind": "obstacle",
+      "node": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "title": "No local KVM: the NixOS VM tests can only run in CI",
+      "body": "vghydra's NixOS-WSL has no /dev/kvm: nested virtualization is set in .wslconfig (nestedVirtualization=true), but KVM on WSL is currently blocked by a Windows/Microsoft bug. CI's nix flake check is the only place the VM tests run, and on 2026-10-21 GitHub refused to start jobs for billing (run 39653728983), so the VM tests haven't passed on the merged main yet.",
+      "supersedes": null
+    },
+    {
+      "op": "plan.wait",
+      "item": "01a15f4f-d018-701b-bc15-831df63c395d",
+      "wait": {
+        "on": "GitHub Actions billing for vaibhav-gopal/jacquard (jobs refused to start), then `gh run rerun 39653728983`",
+        "note": "Local KVM is blocked by a WSL bug, so CI is the only place these run."
+      },
+      "remove": false
+    }
+  ],
+  "at": 1792807720771,
+  "from_draft": "01a16ba9-3fb5-767a-9a46-8bcf2dd8e341",
+  "origin": {
+    "harness": "claude-code 2.1.310",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "de5f4af",
+    "tend": "tend 0.1.0"
+  }
+}

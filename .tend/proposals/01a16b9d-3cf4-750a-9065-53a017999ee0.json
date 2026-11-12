@@ -1,0 +1,35 @@
+{
+  "id": "01a16b9d-3cf4-750a-9065-53a017999ee0",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "baseline:vg-paradigms",
+  "rationale": "Upgrade to vg-paradigms release 2026.10.5 (License texts accepted provisionally (no DRAFT banner; a lawyer still reviews the commercial agreement before its first signature); combo withheld for code you don't own; each checkable rule says who fixes it and how; CI on demand; the Actions budget's state is expected, not a failure), by your propose subscription: 9 rule change(s), 1 new todo(s)",
+  "why": "documents (the conduct, what a project builds on, its workflows) are the user's: an agent's change to one is a proposal; in a baseline's project, an agent with `trusted` records the baseline's own documents",
+  "ops": [
+    {
+      "op": "doc.set",
+      "path": "extends.toml",
+      "text": "baseline = \"vg-paradigms\"\nrev = \"bfc381e\"\nrelease = \"2026.10.5\"\nprofiles = [\"rust\"]\nmodules = []\n\n[license]\ncombo = \"library\"\n"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a16b9d-3cf1-7632-a99f-7e1c2ddd486e",
+      "title": "Baseline release 2026.10.5: render again (`tend baseline render --write`)",
+      "body": "+ ci.on-demand: A repo only you commit to runs its checks locally before every commit (the pre-commit hook, `tend code hook --install`) and its CI by hand (on: workflow_dispatch, `gh workflow run`), not on every push. A repo with other committers runs CI on their pull requests and on pushes to main; one whose releases others build on also runs it on its release tags.\n~ env.no-secrets: No secrets in the repo: no .env files or private keys are committed.\n~ env.readme: Every repo has a README that says what it is and how to run it.\n+ git.no-agent-trailers: Commits carry no agent or session trailers (a Co-Authored-By naming an agent, Claude-Session, a 'Generated with' line): a commit is the user's. A DCO Signed-off-by stays where the project's license asks for one.\n~ js.bun: JavaScript projects use bun and bunx, never npm, npx, yarn or pnpm (no npm, yarn or pnpm lockfiles).\n~ rust.lockfile: Binaries and workspaces commit Cargo.lock.\n~ rust.toolchain-pinned: A Rust project pins its toolchain (and components) in rust-toolchain.toml.\n~ tests.with-features: Every feature ships with tests at the right level; they run before every commit, and in CI where the repo runs it.\nguidance changed",
+      "by": "agent",
+      "refs": [],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a16b9d-3cf1-7632-a99f-7e1d59eed526",
+      "title": "Baseline release 2026.10.5: LICENSE.md, LICENSES/ and REUSE.toml are as the baseline renders them (LICENSE.md differs from what the baseline renders, LICENSES/AdditionRef-Open-Project-Exception-1.0.txt differs from what the baseline renders, LICENSES/LicenseRef-Commercial-1.0.txt differs from what the baseline renders, LICENSES/LicenseRef-Royalty-Free-1.0.txt differs from what the baseline renders)",
+      "body": null,
+      "by": "agent",
+      "refs": [],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1792806829299
+}

@@ -1,0 +1,77 @@
+{
+  "id": "01a16bbb-0fa6-74a2-9ad3-7ab0550f9be1",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "News reviewed: 12 item(s); One re-render to baseline 2026.10.5, the user's to run, replaces six re-render and license todos from earlier baseline releases.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a16bba-7590-7051-b9c7-e3bd54ee2888",
+      "title": "Run `tend baseline render --write` (it rewrites the Tend hooks in .claude/settings.json, so it's the user's): brings LICENSE.md, LICENSES/, AGENTS.md, the skills and deny.yml to baseline 2026.10.5",
+      "body": "The reworked license texts reach this repo only through a re-render, which also rewrites hooks the conduct reserves for the user.",
+      "by": "agent",
+      "refs": [
+        "doc:licensing/LICENSE.md.tmpl"
+      ],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.update",
+      "id": "01a16bba-7590-7051-b9c7-e3bd54ee2888",
+      "title": null,
+      "body": null,
+      "by": "user",
+      "refs": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a122bf-ebe5-7500-a076-60d3e2431b34",
+      "status": "dropped",
+      "reason": "Superseded by the single re-render to baseline 2026.10.5 (todo:01a16bba-7590)."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a14715-4dbe-733f-9bd1-1c0c7fa6dc1f",
+      "status": "dropped",
+      "reason": "Superseded by the single re-render to baseline 2026.10.5 (todo:01a16bba-7590)."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a16a6f-4ee3-7047-844e-0aaa08333884",
+      "status": "dropped",
+      "reason": "Superseded by the single re-render to baseline 2026.10.5 (todo:01a16bba-7590)."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a16a6f-4ee3-7047-844e-0aab7fa92ff7",
+      "status": "dropped",
+      "reason": "The 2026.10.5 re-render (todo:01a16bba-7590) renders LICENSE.md and LICENSES/ again."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a16b9d-3cf1-7632-a99f-7e1c2ddd486e",
+      "status": "dropped",
+      "reason": "Same as todo:01a16bba-7590, which says why it's the user's (it rewrites the Tend hooks)."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a16b9d-3cf1-7632-a99f-7e1d59eed526",
+      "status": "dropped",
+      "reason": "The 2026.10.5 re-render (todo:01a16bba-7590) renders LICENSE.md and LICENSES/ again."
+    }
+  ],
+  "at": 1792808783782,
+  "from_draft": "01a16ba9-3fb5-767a-9a46-8bcf2dd8e341",
+  "origin": {
+    "harness": "claude-code 2.1.310",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "f6f26cc",
+    "tend": "tend 0.1.0"
+  }
+}

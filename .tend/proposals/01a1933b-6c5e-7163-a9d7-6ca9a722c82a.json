@@ -1,0 +1,25 @@
+{
+  "id": "01a1933b-6c5e-7163-a9d7-6ca9a722c82a",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "baseline:vg-paradigms",
+  "rationale": "Upgrade to vg-paradigms release 2026.10.7 (The rust profile's deny.yml takes its toolchain from rust-toolchain.toml (rule rust.ci-reads-toolchain)), by your propose subscription: 1 rule change(s), 0 new todo(s)",
+  "why": "documents (the conduct, what a project builds on, its workflows) are the user's: an agent's change to one is a proposal; in a baseline's project, an agent with `trusted` records the baseline's own documents",
+  "ops": [
+    {
+      "op": "doc.set",
+      "path": "extends.toml",
+      "text": "baseline = \"vg-paradigms\"\nrev = \"bdafa40\"\nrelease = \"2026.10.7\"\nprofiles = [\"rust\"]\nmodules = []\n\n[license]\ncombo = \"library\"\n"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a1933b-6c5a-72d9-afd7-9a4206be05f0",
+      "title": "Baseline release 2026.10.7: render again (`tend baseline render --write`)",
+      "body": "guidance changed",
+      "by": "agent",
+      "refs": [],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1793471507549
+}

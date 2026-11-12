@@ -1,0 +1,15 @@
+{
+  "id": "01a1229b-de70-74d2-828a-ffd9419e8f1f",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "baseline:vg-paradigms",
+  "rationale": "Upgrade to vg-paradigms release 2026.10.1 (The conduct enforced: 30 guards in agents/guards.toml; the owner's links in global/contact.toml and CONTACT.md, whose royalty-free row shows only where the license offers it; README blocks for contact and socials; statuses of the user's tools rest on their milestones): 0 rule change(s), 0 new todo(s)",
+  "why": "documents (the conduct, a baseline's toolbox and rules) are the user's: an agent's change to one is a proposal",
+  "ops": [
+    {
+      "op": "doc.set",
+      "path": "extends.toml",
+      "text": "baseline = \"vg-paradigms\"\nrev = \"816d0ce\"\nrelease = \"2026.10.1\"\nprofiles = [\"rust\"]\nmodules = []\n\n[license]\ncombo = \"library\"\n"
+    }
+  ],
+  "at": 1791582002800
+}

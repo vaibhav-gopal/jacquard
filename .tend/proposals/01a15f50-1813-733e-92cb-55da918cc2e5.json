@@ -1,0 +1,872 @@
+{
+  "id": "01a15f50-1813-733e-92cb-55da918cc2e5",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "Merging the parallel milestone worktrees (jq-m2, jq-m4, jq-m6, jq-m5) into main: the misstep that produced them and the decisions taken where they overlapped.; The access tiers of vaibhavgopal.dev, from the portfolio work, as Jacquard's exposure model: every self-hosted app is placed in exactly one tier, Cloudflare in front of everything people outside the tailnet reach, the tailnet for personal apps.; How Jacquard carries the access tiers: which part owns each Cloudflare and Tailscale object, the order that keeps scoped routes closed when anything is missing, where personal names and their certificates come from, and what stays the owner's own Cloudflare and Tailscale setup.; Bring the design level with the merged milestone work: statuses of what M2, M4, M5 and M6 built (done where tests cover it, building where only nix eval or no VM test does), links for files no node owned, claims reaffirmed after their code moved in the merges, and the todos the merges finished.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "journal.add",
+      "id": "01a15f41-9026-7532-9db6-f98fb19fcd49",
+      "kind": "misstep",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "title": "Four milestones built in parallel worktrees, never merged or recorded",
+      "body": "On 2026-10-08 one session worked M2, M4, M5 and M6 in parallel worktrees (../jacquard-wt/jq-m2, jq-m4, jq-m5, jq-m6) and stopped before merging: jq-m5 was never committed, jq-m2 and jq-m4 had uncommitted edits, none of it reached the design (M4-M6 stayed 'planned'), and the branches built overlapping pieces independently: two jacquard-git crates, two deployments-source designs, two partial-release mechanisms, two approval/rollback models. Merging them on 2026-10-21 cost more than building them in sequence would have.\n\nLesson: milestones that touch the same crates (here the controller, its store and the API) are built in sequence on one branch, or each worktree is merged and recorded before the next starts. Parallel worktrees only for work with disjoint files, and each one commits and records its decisions as it goes.",
+      "supersedes": null
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-9026-7532-9db6-f9904aa28685",
+      "node": "01a10afe-f5e3-7798-a5ba-39d62a06c16d",
+      "text": "jacquard-git is the clone-based implementation (jq-m4); the worktree variant (jq-m2) is dropped",
+      "why": "Both branches wrote jacquard-git. jq-m4's (Repo::clone_or_open, sync, changed_paths/staged, commit, push_or_rebase, deploy key via GIT_SSH_COMMAND) is the one the bump pipeline calls and tests; jq-m2's (worktree_add, Worktree::commit, rebase_or_abort) had no callers. Kept the used one.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-git/src/lib.rs",
+          "at": "fp:ddcc50a8c6fb",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-9027-73c6-9997-ea9cf851c09f",
+      "node": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "text": "The deployments source is a git clone in the controller's state directory, and a controller may run apps-only",
+      "why": "jq-m2 polled the deployments repo as a flakeref (requiring --machines); jq-m4 clones it from a git URL so lock bumps can be committed and pushed, and evaluates it with or without a machine source (machines then come from jacquard.toml). Kept jq-m4's: bumps need a working copy, and an apps-only controller is a real use (a VPS running apps).",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/lib.rs",
+          "at": "fp:4df3f10f6809",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:crates/jacquard-controller/src/fleet.rs",
+          "at": "fp:6f36338ddd90",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-9027-73c6-9997-ea9d6d03e254",
+      "node": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "text": "Remote builders are chosen per machine system inside the fleet's build, and unavailability means waiting",
+      "why": "jq-m2 had explicit --builder system=uri with a nix store info ping and a waiting table; jq-m4 had BuildError::Unavailable classified from Nix's messages and a retry flag. Combined: Fleet::build takes the machine's system; with a configured builder it pings it (cached a minute) and builds with --builders, and an unreachable builder is BuildError::Unavailable, so the machine keeps its previous state and the pipeline retries next poll. The waiting table went: rollout state and the retry flag carry it.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/fleet.rs#NixFleet",
+          "at": "fp:6e54480bc986",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-926c-7573-b159-0438a94b5572",
+      "node": "01a10afe-f5e3-7798-a5ba-39f1f4cd5916",
+      "text": "One gating model: rollouts (jq-m4) back the dashboard's approvals (jq-m6)",
+      "why": "jq-m6 kept its own approvals table inside create_release; jq-m4's rollouts table gates every release per machine (waves, approve/manual, supersession, Gate). Kept rollouts as the only owner; the Weft schema's Approval/ApprovalState became Rollout/RolloutState, and rollout.rs reuses the generated RolloutState instead of a second enum. A pending rollout is still announced as an 'approval' event, so the notifier is unchanged.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/rollout.rs",
+          "at": "fp:351480a6a7bc",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:schema/jacquard.weft",
+          "at": "fp:88a09465597b",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-926c-7573-b159-04391a0af086",
+      "node": "01a10afe-f5e3-7798-a5ba-39f24cb03691",
+      "text": "A release rollback names a machine or all, is gated by policy, and its asker's request is the approval",
+      "why": "jq-m4 rolled the whole release back (gated); jq-m6 rolled back one machine or all and auto-approved it. Unified as rollback_release(release, machine?, actor): the named machines take that release's entries, the others keep the newest; gated by policy (waves still apply to auto machines), and the approve/manual machines it names are approved by the actor, since asking for a rollback is the decision. It records no source, because a source would make the pipeline see a moved source and re-release the newer revision on the next poll.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/release.rs#rollback_release",
+          "at": "fp:3f6a730b7a75",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-926c-7573-b159-043a5f54a0e3",
+      "node": "01a10afe-f5e3-7798-a5ba-3a0507e714bc",
+      "text": "approve and rollback are dashboard actions for admin logins; the loopback-only endpoints are gone",
+      "why": "jq-m4 took approve/rollback on POST /api/v1/approve|rollback from loopback only; jq-m6 identifies people (Tailscale-User-Login from tailscale serve on loopback, WhoIs otherwise) and gives actions to admins. Loopback isn't a person once tailscale serve proxies from it (a tagged node's request arrives on loopback without a login), so the loopback endpoints were removed: the CLI posts the Dashboard actions to --controller, identified by WhoIs as an admin. An input rollback became its own action (api.v1.actions.rollback.input).",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard/src/commands/actions.rs",
+          "at": "fp:4c073e32e1e4",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:crates/jacquard-controller/src/dashboard.rs",
+          "at": "fp:d9a1f61756c5",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f41-926d-7317-809c-59e536fc7a6a",
+      "node": "01a10afe-f5e3-7798-a5ba-39e46587e10a",
+      "text": "Latest stays hand-written on GET /api/v1/latest",
+      "why": "jacquard drift read the newest release from Status.latest (jq-m2), but Status is Weft-generated now (jq-m6) and Latest embeds jacquard-plan's typed Unit, which the schema can only call json. Like Desired, Latest stays hand-written in jacquard-api, served on its own read route.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-api/src/lib.rs#Latest",
+          "at": "fp:7878f82737a7",
+          "checked": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4d-f824-757e-9135-985557b9699c",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "Exposure is one of four levels per route, set in placement: local (loopback only, reachable by other apps on the machine through needs; not a tier), personal (only the owner: reachable over the tailnet only, at https://<host>.<tailnet>.ts.net through Tailscale Services and, when placement sets a personal domain, at https://<host>.<personal domain> such as <host>.me.vaibhavgopal.dev, with no public DNS record and no tunnel), scoped (chosen people: https://<host>.<domain> through the machine's Cloudflare Tunnel, behind its own Cloudflare Access application and policy) and public (anyone: https://<host>.<domain> through the Tunnel, no Access). Every exposed route is in exactly one tier; the portfolio at the domain's root is on Cloudflare Pages, outside Jacquard.",
+      "why": "The domain's three access tiers (public, scoped, personal), with local kept for app-to-app use only. Funnel is replaced by the Tunnel for public routes: one edge in front of everything outside the tailnet gives public and scoped the same path, and Funnel has no per-app access control.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39bcf9f14c9d"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4d-f824-757e-9135-985669338b0b",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "Nothing Jacquard runs is reachable from the internet except through Cloudflare (a Tunnel: outbound only, no open ports), and SSH and RDP never are without Access in front: a tcp endpoint, and any machine service such as sshd, can be scoped or personal, never public.",
+      "why": "Never expose SSH or RDP directly to the internet; Access or the tailnet always sits in front."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4d-f824-757e-9135-9857892f06da",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "A route whose manifest says it has an admin page or its own login (routes.<r>.admin = true) can't be public: placement must make it scoped or personal, and `jacquard check` refuses otherwise.",
+      "why": "Anything with an admin page or its own login is scoped, never public. Only the app knows it has one, so the manifest says so (a fact about the app, not about where it runs) and placement is checked against it."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4d-f824-757e-9135-985819b501d7",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "A scoped route names who may use it: one or more access groups declared once in placement ([access.<group>]: a GitHub organization, optionally narrowed to teams, so membership grants and revokes everything; email addresses or domains; whether one-time PIN is allowed for them), and optionally the names of Access service tokens for machine clients. Placement holds names only: the GitHub OAuth app, its client secret and the service tokens' secrets stay in the Cloudflare dashboard.",
+      "why": "Scoped access is by GitHub org/team (one-time PIN as the fallback for people without GitHub), with service tokens for machine clients; secrets never live in the design or the repo."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4d-f824-757e-9135-9859ddd281a5",
+      "node": "01a10afe-f5e3-7798-a5ba-39b396fdf1ad",
+      "text": "A route may declare admin = true (it serves an admin page or has its own login); the manifest still never names an exposure, a host or a tier.",
+      "why": "Admin pages are scoped, never public; that rule needs a fact only the app has, while placement decides the tier."
+    },
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-0010dffaa56b",
+      "node": null,
+      "text": "Tailscale-native inside the fleet: identity (WhoIs), transport (MagicDNS names, Tailscale SSH for push and bootstrap), builders, the cache and personal routes come from the tailnet, and there are no agent tokens. People outside the tailnet reach only scoped and public routes, through Cloudflare (one Tunnel per machine, an Access application per scoped host), which Jacquard configures from placement; nothing listens on a public port.",
+      "why": "The access tiers put Cloudflare in front of everyone who isn't the owner; the fleet's own identity and transport stay on the tailnet.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39aab346256d"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-0011fbebde2d",
+      "node": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "text": "Triggers: a machine-source push releases system units; a deployments push releases the affected app units; an app project push bumps that input in the deployments lock (optionally after its GitHub checks); scheduled bumps (e.g. nixpkgs); and `jacquard release` or the dashboard. Changes are detected by polling (the default, needing no exposure) or a webhook: /hooks/github only, a public route on the controller's machine through its Tunnel, with an HMAC check.",
+      "why": "Funnel is gone from the design; the webhook is an ordinary public route.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39ea306f1259"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-001213a911f4",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "placement.toml decides, per [apps.<key>]: source (a flake input; the manifest defaults to jacquardApps.<key>, or app = \"<name>\" to place one manifest twice), machine, runtime (native or container; image and compose apps are always containers), policy (auto, approve, manual), each route's expose (local, personal, scoped, public), host (or via = service|path for personal), access groups and service tokens (scoped), and needs bound to secrets (secret = <stem>, default <app>-<need>) or app placements; plus [tailnet] domain, [edge] (the Cloudflare zone, e.g. vaibhavgopal.dev, and the Zero Trust team), [personal] domain (e.g. me.vaibhavgopal.dev), [access.<group>] and [machines.<m>.routes.<r>] for machine services (sshd, RDP) exposed scoped or personal. It never says how an app works inside and refers to machines by name only, never importing the machine source. Hand-editing it is as valid as `jacquard place`.",
+      "why": "The tiers, access groups and edge settings are where-and-how-exposed facts, which placement owns.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39ba662f3b61"
+    },
+    {
+      "op": "node.rename",
+      "id": "01a10afe-f5e3-7798-a5ba-39e14f3ec892",
+      "name": "Edge routes"
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39e14f3ec892",
+      "text": "Public and scoped routes on a machine: its cloudflared (a locally managed Tunnel, credentials decrypted by the agent like any secret) gets one ingress rule per route of the apps it runs, rendered into the app unit and reconciled at activation, so they deploy and roll back with the app; scoped rules require a valid Access JWT for that host's application (cloudflared's originRequest.access with the team and the application's audience), so an origin can't be reached by skipping Cloudflare."
+    },
+    {
+      "op": "node.add",
+      "id": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "parent": "01a10afe-f5e3-7798-a5ba-39e69cf1c77e",
+      "name": "Edge",
+      "kind": "feature",
+      "intent": "The account-level half of public and scoped routes, reconciled by the controller from what machines run (released rollouts): a proxied DNS record <host>.<domain> to the machine's Tunnel, and for scoped hosts an Access application with its policies (the placement's access groups as Access groups; service tokens looked up by name), through Cloudflare's API with curl and a token file, like the GitHub checks gate. It manages only what it created (tagged as Jacquard's), never the portfolio, Pages or mail records; the dashboard shows every exposure and drift.",
+      "status": "planned"
+    },
+    {
+      "op": "milestone.assign",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "on": true
+    },
+    {
+      "op": "node.add",
+      "id": "01a15f4e-b08d-72f2-9982-0014894adbc9",
+      "parent": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "name": "Personal names",
+      "kind": "feature",
+      "intent": "Personal routes at https://<host>.<personal domain>: the controller answers the personal domain on its tailnet address (the record set comes from placement: each host to its Tailscale Service), for the owner's split DNS to point at; each machine's ingress terminates TLS for them with a wildcard certificate it obtains and renews itself (ACME DNS-01), and the ts.net name keeps working when that fails.",
+      "status": "planned"
+    },
+    {
+      "op": "milestone.assign",
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa",
+      "node": "01a15f4e-b08d-72f2-9982-0014894adbc9",
+      "on": true
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-0015dd430fb0",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "text": "Scoped routes fail closed: an Access application exists before its DNS record and its Tunnel rule are published, and is deleted only after both are gone; a scoped rule whose application audience the agent doesn't know yet isn't served at all, and cloudflared rejects requests without a valid Access JWT, so a missing or wrong Access configuration makes a route unreachable, never open.",
+      "why": "Creating, changing and deleting the Cloudflare objects can each fail halfway; ordering plus JWT validation at the connector means every partial state is closed rather than public."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-0016cdf27961",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "text": "The controller holds the only Cloudflare API token (DNS edit on the zone, Access applications and groups edit), as a file outside the store; machines hold only their own Tunnel's credentials. The token isn't an app secret, so the controller still never decrypts one.",
+      "why": "DNS records and Access applications are per host, not per machine (an app moving machines repoints its record), so they belong to the one component that sees every machine; per-machine tokens would let any machine rewrite the whole zone."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-00175d2a27d5",
+      "node": "01a15f4e-b08d-72f2-9982-0014894adbc9",
+      "text": "Certificates for personal names are issued per machine by Jacquard's ingress, as one wildcard (*.<personal domain>) so Certificate Transparency logs show no app names, through DNS-01 with a token that can only answer the challenge (the owner delegates _acme-challenge.<personal domain> to a zone of its own); the token is an age secret delivered only to machines with personal routes, and private keys never leave the machine.",
+      "why": ".dev is HSTS-preloaded, so personal names need real certificates. Issuing centrally would make the controller hold and ship private keys and make renewals a pipeline concern; per machine, a renewal is local and a compromised machine can't rewrite the zone."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-00188f16104c",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "App-to-app needs across machines resolve over the tailnet (the target route's Tailscale Service) whatever the target's tier, so an app never goes out to Cloudflare to reach another app; that path is reachable by the owner only, so it never widens a route's audience.",
+      "why": "Keeps the consuming code identical and needs no service token for fleet-internal calls."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-0019f23509a2",
+      "node": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "Four exposure levels (local, personal, scoped, public) replace local, tailnet and public-through-Funnel",
+      "why": "personal is the old tailnet level plus an optional own-domain name; public moves from Funnel to the machine's Cloudflare Tunnel; scoped is new, Tunnel plus an Access application. local stays as the not-exposed level apps reach each other on. Funnel is dropped rather than kept beside the Tunnel: it has no per-app access control, so it could only ever serve public, and two public paths would be two things to secure."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-001a152a3c71",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "text": "Machine ingress rules live in the app unit; DNS records and Access applications are the controller's",
+      "why": "Tunnel ingress rules are per machine and must change atomically with the app (a rollback restores the old rules), so the renderer writes them into the app unit and the agent reconciles cloudflared like it reconciles tailscale serve. DNS records and Access applications are per host: when an app moves to another machine its record must repoint, which only the controller (seeing every machine) can do, and it reconciles from released rollouts so nothing is published before a machine has been released the app. Considered: a remotely managed Tunnel configured through the API by the controller (rejected: its rules wouldn't roll back with the app unit); per-machine Cloudflare tokens (rejected: any machine could rewrite the zone)."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-001b70572bd8",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "text": "The Cloudflare API is called through curl with a header file",
+      "why": "As the GitHub checks gate and the notification sinks do: the binary has no TLS client (ureq is used without TLS on the tailnet), and a header file keeps the token out of every argv."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a15f4e-b08d-72f2-9982-001c365faaed",
+      "node": "01a15f4e-b08d-72f2-9982-0013490af326",
+      "text": "What a public or scoped host serves when its machine is down",
+      "why": "The Tunnel only exists while cloudflared runs at home, so when the server is off, Cloudflare answers with its own error page. Static front ends on Pages stay up either way and can handle a failing API themselves.",
+      "fork": [
+        {
+          "title": "Nothing in Jacquard: Pages front ends degrade client-side, other hosts show Cloudflare's error page",
+          "intent": "No new moving part. Jacquard's dashboard and notifications already say the machine is down."
+        },
+        {
+          "title": "Jacquard marks hosts with fallback = true and the owner's own Worker serves a fallback for them",
+          "intent": "A small Worker in front of the chosen hosts, outside Jacquard (Workers aren't Nix-built machines). Jacquard only exports the list of hosts and keeps the Worker's routes in sync."
+        },
+        {
+          "title": "Jacquard deploys and routes the fallback Worker itself",
+          "intent": "One owner for every hostname's behaviour, but it brings a managed platform into Jacquard, which the scope excludes today."
+        }
+      ]
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-001d4d8f6167",
+      "title": "Placement and manifest: expose = personal|scoped|public, [edge], [personal], [access.<group>], machine-service routes, routes.<r>.admin; checks for admin and tcp routes never public and scoped routes naming a group",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b8727d7108",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39b396fdf1ad"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-001ec15eae4f",
+      "title": "cloudflared per machine: render Tunnel ingress rules into the app unit, reconcile at activation (with Access JWT validation for scoped rules), Tunnel credentials as a machine secret; enrollment records the machine's Tunnel in machines.toml",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e14f3ec892",
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a03d719e14b"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-001ff4ad363c",
+      "title": "Controller edge reconcile: DNS records and Access applications, groups and service-token policies from released rollouts, in fail-closed order, only Jacquard-tagged objects; audiences to agents; exposures and drift in the dashboard",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a15f4e-b08d-72f2-9982-0013490af326"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-0020ed4b737c",
+      "title": "Personal names: the controller answers the personal domain on the tailnet; per-machine wildcard certificate through DNS-01 in the ingress",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a15f4e-b08d-72f2-9982-0014894adbc9"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-00218e76aa20",
+      "title": "Owner's Cloudflare setup Jacquard relies on: Zero Trust team, GitHub login method (OAuth app on the team domain) and one-time PIN, the colleagues org/teams, service tokens, a Cloudflare API token for the controller (zone DNS edit, Access edit), and _acme-challenge.me delegated to a zone of its own",
+      "body": null,
+      "by": "user",
+      "refs": [
+        "tend/node/01a15f4e-b08d-72f2-9982-0013490af326"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4e-b08d-72f2-9982-0022390356a5",
+      "title": "Owner's Tailscale and machine setup: split DNS for the personal domain pointing at the controller, tailnet ACLs, node sharing for single trusted people, sshd trusting Cloudflare Access's SSH CA (dotfiles), WARP private networking for the few who need it",
+      "body": null,
+      "by": "user",
+      "refs": [
+        "tend/node/01a15f4e-b08d-72f2-9982-0014894adbc9"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399ffd3598fa"
+    },
+    {
+      "op": "milestone.update",
+      "id": "01a10afe-f5e3-7798-a5ba-399ffd3598fa",
+      "name": null,
+      "intent": "Lock-splice rollback, release rollback, discovery, enrollment, the access tiers (public and scoped routes through Cloudflare Tunnel and Access, personal names on the tailnet), key-expiry warnings."
+    },
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39d62a06c16d",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39efc40a1608",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39f1f4cd5916",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39f24cb03691",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39f35f57b3b5",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39ee69999e7d",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39e46587e10a",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39e3f34d3af3",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-3a0082b5380d",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-3a015df91c29",
+      "status": "done"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-3a0507e714bc",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39c0487f9b4a",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39c14106a2ac",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39c2cb37bcfa",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39c8f735baa4",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39c97049836d",
+      "status": "building"
+    },
+    {
+      "op": "node.status",
+      "id": "01a10afe-f5e3-7798-a5ba-39ca0f600af7",
+      "status": "building"
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39c8f735baa4",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/container.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-39ca0f600af7",
+      "link": {
+        "kind": "path",
+        "value": "nix/renderers/compose.nix"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-3a0507e714bc",
+      "link": {
+        "kind": "path",
+        "value": "web/src/*"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-3a0507e714bc",
+      "link": {
+        "kind": "path",
+        "value": "web/src/gen/*"
+      }
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a10afe-f5e3-7798-a5ba-3a0507e714bc",
+      "link": {
+        "kind": "path",
+        "value": "web/dist/*"
+      }
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecb-77ef-a419-c3df69a51b07",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard/src/lib_flake.rs",
+          "at": "fp:6f3deed98cb3",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:flake.nix",
+          "at": "fp:56b7f1975614",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "flake.nix changed in the merges (one nativeCheckInputs, the dashboard's fileset); the package still bakes JACQUARD_FLAKE in."
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecb-77ef-a419-c3e0890e0cf3",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-nix/src/process.rs",
+          "at": "fp:b4f8910ff707",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:crates/jacquard-nix/src/nix.rs",
+          "at": "fp:78bd15728fa0",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "process.rs gained stdin_bytes (piped input, Debug redacted) and nix.rs build_from_inputs; still argv only."
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecc-7491-adc4-092141e40fdf",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-controller/src/store.rs",
+          "at": "fp:6264e2afb82e",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "store.rs gained rollouts, commands and latest_desired; connections are still opened per call with WAL and a busy timeout."
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecc-7491-adc4-09221b8300c2",
+      "rests_on": [
+        {
+          "of": "code:nix/tests/push-deploy.nix",
+          "at": "fp:2c05309f9024",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:nix/tests/pull-deploy.nix",
+          "at": "fp:929de9c1a386",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:nix/tests/app-deploy.nix",
+          "at": "fp:63dfdb9bd59b",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "push-deploy and pull-deploy changed in the merges (drift, builders, rollback on failed health); they still inject prebuilt closures."
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecc-7491-adc4-0923a01d5abf",
+      "rests_on": [
+        {
+          "of": "code:Cargo.toml",
+          "at": "fp:a3c4307bcd52",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:rust-toolchain.toml",
+          "at": "fp:a21969331ca8",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:.github/workflows/ci.yml",
+          "at": "fp:ee0039ee7ff5",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "Cargo.toml and ci.yml changed (crates, the bun job); the workspace lints are as stated and CI still runs clippy with warnings denied."
+    },
+    {
+      "op": "claim.reaffirm",
+      "id": "01a10b00-cecb-77ef-a419-c3dedc6fa6b4",
+      "rests_on": [
+        {
+          "of": "design:Jacquard / Modules / Controller module",
+          "at": "fp:add99d0cd3c4",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:nix/modules/controller.nix",
+          "at": "fp:897a357209d2",
+          "checked": "2026-10-21"
+        },
+        {
+          "of": "code:crates/jacquard-controller/src/lib.rs",
+          "at": "fp:4df3f10f6809",
+          "checked": "2026-10-21"
+        }
+      ],
+      "note": "controller.nix and lib.rs changed (deployments repo, builders, admins, notify); the cache is still harmonia."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86d3ccac98ce",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86d44e38afc1",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86d880379b33",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86da49509eb5",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86dbabae9667",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86e6ca545e62",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86e7185db0f1",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86e88bf5a06a",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86eb0e9e83d1",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86ec81401710",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86ed161e55a9",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86ee40cdeba3",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86eff76cac94",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f05871aabf",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f10ed0313d",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f2feb78387",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f34c26e04a",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f41b55f2d0",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f5f5611d74",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f60f177fad",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f7fd738bee",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f8e980c2d2",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86f98c73422d",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86faf956ba27",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86fca7d4c94c",
+      "status": "dropped",
+      "reason": "Funnel is replaced by Cloudflare Tunnel for public routes (the access tiers); the webhook becomes a public route on the controller's machine. The new edge-route and controller-edge todos carry it."
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-86ffedd83e02",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10aed-2a88-7394-9336-870054b92957",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10b04-581a-7609-86c3-04a27ab16aa6",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10b04-581a-7609-86c3-04a39f5daa2b",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10b04-581a-7609-86c3-04a4227c0bb3",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a10b04-581a-7609-86c3-04a52af0f558",
+      "status": "done",
+      "reason": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4f-d018-701b-bc15-831c67af4c93",
+      "title": "Container runtimes on real hosts: the layer configures the engine (/etc/containers policy and storage for podman, or docker) when a machine has container apps, and a VM test runs a container, an image and a compose app",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39c8f735baa4",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39ca0f600af7",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399d2fffb6e7"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4f-d018-701b-bc15-831df63c395d",
+      "title": "Run the VM tests (app-deploy, dashboard, dotfiles-plan, pull-deploy, push-deploy) on the merged main: they evaluate, but nothing here has KVM; CI's nix flake check runs them on push",
+      "body": null,
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a08c16e7f96"
+      ],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a15f4f-d018-701b-bc15-831e62b43d8f",
+      "title": "Remove the finished worktrees (../jacquard-wt/jq-m2, jq-m4, jq-m5, jq-m6) and their branches: all four are merged into main",
+      "body": null,
+      "by": "user",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1792600446994,
+  "from_draft": "01a15dc7-9b26-714d-8b75-6c71a5423812",
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "claude-code 2.1.306",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "5b48279",
+    "tend": "tend 0.1.0"
+  }
+}
