@@ -1,0 +1,23 @@
+{
+  "id": "01a1ed11-c18b-7124-91c3-7c70ca8b3afe",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "event": {
+    "kind": "op",
+    "op": {
+      "type": "graft.triage",
+      "ids": [
+        "01a19a4d-6e7b-713c-99d1-d9b3d6243296"
+      ],
+      "status": "planned",
+      "answer": {
+        "text": "Planned, as the user decided on 2026-11-09 (Jacquard's proposal 01a1ed11-a294, pending the user's acceptance). Placement reads each machine's capabilities from the machine source's own export, `estate.<host>.capabilities` (the output thalam republishes), passed into mkDeployments as data the way `jacquard check --machines` passes machine names; the controller's release evaluation does the same with the release's machine-source rev. Jacquard doesn't read thalam's export.json or the vocabulary file, because both would be a third input. An id no machine states fails placement, and thalam's check judges whether an id is in the vocabulary. Enrollment stops writing capabilities. machines.toml keeps the system, the host age key and [builders]; per-machine overrides stay in jacquard.toml. Two capabilities are known only by looking at the machine, so vg-dotfiles declares them by hand: `kvm` (/dev/kvm usable, which depends on firmware or nested virtualization) and a NixOS-WSL machine's GPU (vgwsl2: CUDA through /dev/dxg from the Windows driver, which no NixOS module turns on). Enrollment prints what it finds in its machine-source snippet. Open: the vocabulary has no `gpu`, so how a manifest's gpu need maps to vulkan/cuda/... is a fork the user decides; kvm maps one-to-one once the estate vocabulary has it (vg-paradigms' todo 01a1c20b-18a4). Code todos: 'Read machine capabilities from the machine source's export (estate.<host>.capabilities), not machines.toml' (ready), then the gpu one.",
+        "node": "Jacquard / Nix library / Deployments / Devices",
+        "by": {
+          "who": "agent:hub-worker",
+          "project": "01a10ae1-7b02-7645-b65b-43389184204b"
+        },
+        "at": 1794978726281
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+{"batch":"01a1ed2c-4479-71d8-99f5-93afc37af3c8","after":"01a1ed2c-42d1-722e-bb31-98b357701bb7","author":"agent:hub-worker","at":1794980463737,"message":"One rusqlite bump, not two: 0.43.0 is out, so the 0.42 todo is superseded by the 0.43 one. (proposal 01a1ed13-05de-7330-8c31-b4ede360a1ea, proposed by agent:hub-worker from a hub worker, accepted by user)"}
+{"op":"accepted","proposal":"01a1ed13-05de-7330-8c31-b4ede360a1ea","proposed_by":"agent:hub-worker","accepted_by":"user"}
+{"op":"credit","ideated_by":"agent"}
+{"op":"todo.status","id":"01a1e31a-995e-71ce-8059-d42b90d78799","status":"dropped","reason":"Superseded by the 0.43 todo (news review of rusqlite 0.43.0, proposal 01a1ed12-dff7): the bump goes straight from 0.41 to 0.43."}

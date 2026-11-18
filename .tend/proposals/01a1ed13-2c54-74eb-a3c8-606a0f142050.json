@@ -1,0 +1,38 @@
+{
+  "id": "01a1ed13-2c54-74eb-a3c8-606a0f142050",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Record the obstacle that stopped the offline upgrade, as it happened.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "journal.add",
+      "id": "01a1ed13-23e4-737d-8493-c3181dfb0a6c",
+      "kind": "obstacle",
+      "node": null,
+      "title": "A hub worker here couldn't run cargo or read the cargo registry, so rusqlite 0.43 wasn't tried",
+      "body": "2026-11-18, hub worker on hub/caps-news-5fa5e883b4f3: every cargo command (even `cargo --version`) and any read under ~/.cargo needed an approval the session couldn't get, and there was no network. So whether rusqlite 0.43 is in the local registry cache, its changelog, and an offline build were all unknown; the news went to a todo instead of the upgrade. A dependency bump dispatched to a hub worker needs cargo allowed in that session (or impl_score run with the bump already in place).",
+      "supersedes": null
+    }
+  ],
+  "at": 1794978819155,
+  "from_draft": "01a1ed0d-92b2-71f5-8f23-154dde1e6ed6",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.327",
+    "session": "e7a343c3-3df0-420d-84e3-48b67192e9e9",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-caps-news-5fa5e883b4f3",
+    "branch": "hub/caps-news-5fa5e883b4f3",
+    "commit": "de39e75",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "measure",
+    "worker": "5fa5e883b4f3"
+  }
+}

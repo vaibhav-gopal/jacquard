@@ -1,0 +1,38 @@
+{
+  "id": "01a1ed12-dff7-7098-98f4-def4db5f9027",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "News reviewed: 1 item(s)",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a1ed12-dff3-70e1-8f72-716f2e7199d8",
+      "title": "Move rusqlite 0.41 to 0.43 (jacquard-controller's store and rollout), with the controller's tests as the check",
+      "body": "Not upgraded here: this hub worker had no network, and couldn't run cargo or read ~/.cargo/registry (both need approval it doesn't have), so it couldn't tell whether 0.43 is in the local cache, read its changelog, or build it. What's known: Jacquard pins rusqlite = \"0.41\" with features [\"bundled\"] (workspace Cargo.toml), used only in crates/jacquard-controller/src/store.rs and rollout.rs; 0.43 is two minor (semver-breaking, pre-1.0) releases ahead, so the bump is a Cargo.toml edit plus `cargo update -p rusqlite`, then read the 0.42 and 0.43 changelogs for API changes to store.rs/rollout.rs, run the controller's tests, clippy with -D warnings and cargo deny. Check the new libsqlite3-sys's MSRV against the claim 'MSRV 1.89 for rusqlite 0.41' and update rust-version and that claim with it. This replaces the 0.42 todo (01a1e31a-995e), which should be dropped as part of the same change.",
+      "by": "agent",
+      "refs": [
+        "package:crates:rusqlite@0.43.0",
+        "files:crates/jacquard-controller/src/rollout.rs",
+        "files:crates/jacquard-controller/src/store.rs"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1794978799607,
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.327",
+    "session": "e7a343c3-3df0-420d-84e3-48b67192e9e9",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-caps-news-5fa5e883b4f3",
+    "branch": "hub/caps-news-5fa5e883b4f3",
+    "commit": "de39e75",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "measure",
+    "worker": "5fa5e883b4f3"
+  }
+}
