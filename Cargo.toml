@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"  # MSRV (rusqlite 0.41); dev toolchain pinned in rust-toolchain.toml
+rust-version = "1.89"  # MSRV (rusqlite 0.43 fits it; let-chains); dev toolchain pinned in rust-toolchain.toml
 publish = false
 license = "GPL-3.0-only OR LicenseRef-Royalty-Free-1.0 OR LicenseRef-Commercial-1.0"
 repository = "https://github.com/vaibhav-gopal/jacquard"
@@ -24,7 +24,7 @@ jacquard-agent = { path = "crates/jacquard-agent" }
 # external
 clap = { version = "4", features = ["derive", "env"] }
 indexmap = { version = "2", features = ["serde"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tiny_http = "0.12"
 ureq = { version = "3", default-features = false }
 serde = { version = "1", features = ["derive"] }
