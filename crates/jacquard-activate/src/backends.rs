@@ -165,10 +165,16 @@ impl Activator for Nixos<'_> {
 }
 
 /// nix-darwin: set the system profile, then run the generation's
-/// `activate` as root.
+/// `activate` as root (`darwin-rebuild switch`'s sequence for nix-darwin's
+/// root-only activation). [`Activator::verify`] checks `activate` ran to
+/// the end: `/run/current-system` and the system profile agree.
 ///
-/// **Untested**: implemented to the nix-darwin layout (`<path>/activate`),
-/// but no darwin machine or VM test exercises it yet.
+/// **Unit-tested only**: written to the nix-darwin layout
+/// (`<path>/activate`, which links `/run/current-system` last), not yet run
+/// on a Mac; the first push deploy to vgmacbook is its test. Unlike the
+/// NixOS switch it runs in the SSH session itself, so a dropped connection
+/// can stop it part-way; the connectivity guard's launchd job then restores
+/// the previous generation.
 #[derive(Debug, Clone, Copy)]
 pub struct Darwin<'a> {
     exec: &'a dyn Executor,
@@ -205,8 +211,22 @@ impl Activator for Darwin<'_> {
         self.activate(unit, to)
     }
 
+    /// `activate` links `/run/current-system` to its generation as its last
+    /// step, so once it ran to the end the link and the system profile
+    /// resolve to the same store path.
     fn verify(&self, _unit: &Unit) -> Result<Health, ActivateError> {
-        Ok(Health::Healthy)
+        let current = resolve(self.exec, self.timeout, CURRENT_SYSTEM)?;
+        let profile = resolve(self.exec, self.timeout, SYSTEM_PROFILE)?;
+        Ok(match (current, profile) {
+            (Some(current), Some(profile)) if current == profile => Health::Healthy,
+            (None, _) => Health::Unhealthy(format!(
+                "{CURRENT_SYSTEM} doesn't resolve: activation didn't finish"
+            )),
+            (_, None) => Health::Unhealthy(format!("{SYSTEM_PROFILE} doesn't resolve")),
+            (Some(current), Some(profile)) => Health::Unhealthy(format!(
+                "activation didn't finish: {CURRENT_SYSTEM} is {current}, the system profile is {profile}"
+            )),
+        })
     }
 }
 
@@ -393,6 +413,53 @@ mod tests {
                 "nix-env -p /nix/var/nix/profiles/system --set /nix/store/d-darwin-system",
                 "/nix/store/d-darwin-system/activate",
             ]
+        );
+    }
+
+    #[test]
+    fn darwin_verify_compares_current_system_with_the_profile() {
+        const GEN: &str = "/nix/store/d2-darwin-system";
+        let darwin = unit(r#"{"id":"system","kind":"darwin"}"#);
+        let health = |current: &'static str, profile: &'static str| {
+            let fake = Fake::new(move |argv| {
+                let target = if argv[2] == CURRENT_SYSTEM {
+                    current
+                } else {
+                    profile
+                };
+                if target.is_empty() {
+                    exit(1, "")
+                } else {
+                    ok(&format!("{target}\n"))
+                }
+            });
+            let h = Darwin::new(&fake, Duration::from_secs(1))
+                .verify(&darwin)
+                .unwrap();
+            (h, fake.lines())
+        };
+
+        let (h, lines) = health(GEN, GEN);
+        assert_eq!(h, Health::Healthy);
+        assert_eq!(
+            lines,
+            [
+                "readlink -e /run/current-system",
+                "readlink -e /nix/var/nix/profiles/system",
+            ]
+        );
+        assert_eq!(
+            health("/nix/store/d1-darwin-system", GEN).0,
+            Health::Unhealthy(format!(
+                "activation didn't finish: /run/current-system is /nix/store/d1-darwin-system, \
+                 the system profile is {GEN}"
+            ))
+        );
+        assert!(
+            matches!(health("", GEN).0, Health::Unhealthy(why) if why.contains("doesn't resolve"))
+        );
+        assert!(
+            matches!(health(GEN, "").0, Health::Unhealthy(why) if why.contains("profiles/system"))
         );
     }
 
