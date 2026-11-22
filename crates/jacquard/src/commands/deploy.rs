@@ -21,8 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, HEALTH_SETTLE, Outcome};
 use jacquard_activate::{
-    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
-    activator_for,
+    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, NIX_ENVS, Nixos, Ssh,
+    StorePath, activator_for,
 };
 use jacquard_nix::{Deployments, MachineSource, Nix};
 use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Runtime, Unit, UnitSpec};
@@ -568,14 +568,17 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
             .replace(OUT, "$out")
     );
     let mut remote: Vec<Vec<String>> = Vec::new();
+    // The target's nix-env is the first of NIX_ENVS it has; a dry run
+    // doesn't connect, so it shows the first.
+    let nix_env = NIX_ENVS[0];
     let steps = match &job.unit.spec {
-        UnitSpec::Nixos { .. } => Nixos::activate_commands(&path),
-        UnitSpec::Darwin {} => Darwin::activate_commands(&path),
-        UnitSpec::Agent {} => AgentUnit::activate_commands(&path, job.darwin, true),
+        UnitSpec::Nixos { .. } => Nixos::activate_commands(nix_env, &path),
+        UnitSpec::Darwin {} => Darwin::activate_commands(nix_env, &path),
+        UnitSpec::Agent {} => AgentUnit::activate_commands(nix_env, &path, job.darwin, true),
         // The full sequence depends on both generations' meta.json; show
         // the profile step (App::activate_commands has the rest).
         UnitSpec::App { .. } => vec![vec![
-            "nix-env".into(),
+            nix_env.into(),
             "-p".into(),
             App::profile(App::name(&job.unit)?),
             "--set".into(),

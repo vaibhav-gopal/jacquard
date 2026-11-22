@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use jacquard_plan::Unit;
 
-use crate::backends::{argv, resolve, run_steps, step};
+use crate::backends::{argv, nix_env, resolve, run_steps, step};
 use crate::exec::Executor;
 use crate::{ActivateError, ActivationReport, Activator, Health, StorePath};
 
@@ -86,11 +86,17 @@ impl<'a> AgentUnit<'a> {
         Ok(out.stdout.trim() == "Darwin")
     }
 
-    /// The commands [`Activator::activate`] runs (`darwin`: a macOS target).
-    pub fn activate_commands(path: &StorePath, darwin: bool, restart: bool) -> Vec<Vec<String>> {
+    /// The commands [`Activator::activate`] runs (`darwin`: a macOS target),
+    /// with the target's `nix-env` ([`crate::NIX_ENVS`]).
+    pub fn activate_commands(
+        nix_env: &str,
+        path: &StorePath,
+        darwin: bool,
+        restart: bool,
+    ) -> Vec<Vec<String>> {
         let mut cmds = vec![
             argv(&["mkdir", "-p", "/nix/var/nix/profiles/jacquard"]),
-            argv(&["nix-env", "-p", AGENT_PROFILE, "--set", path.as_str()]),
+            argv(&[nix_env, "-p", AGENT_PROFILE, "--set", path.as_str()]),
         ];
         if restart {
             cmds.push(if darwin {
@@ -126,11 +132,12 @@ impl Activator for AgentUnit<'_> {
 
     fn activate(&self, _unit: &Unit, path: &StorePath) -> Result<ActivationReport, ActivateError> {
         let darwin = self.restart && self.darwin()?;
+        let nix_env = nix_env(self.exec, self.timeout)?;
         run_steps(
             self.exec,
             self.timeout,
             path,
-            &Self::activate_commands(path, darwin, self.restart),
+            &Self::activate_commands(&nix_env, path, darwin, self.restart),
         )
     }
 
@@ -185,8 +192,11 @@ mod tests {
             linux.lines(),
             [
                 "uname -s".to_owned(),
+                "test -x /run/current-system/sw/bin/nix-env".into(),
                 "mkdir -p /nix/var/nix/profiles/jacquard".into(),
-                format!("nix-env -p /nix/var/nix/profiles/jacquard/agent --set {NEW}"),
+                format!(
+                    "/run/current-system/sw/bin/nix-env -p /nix/var/nix/profiles/jacquard/agent --set {NEW}"
+                ),
                 "systemctl restart --no-block jacquard-agent.service".into(),
                 "uname -s".into(),
                 "systemctl is-active --quiet jacquard-agent.service".into(),
@@ -224,8 +234,10 @@ mod tests {
 
     #[test]
     fn deferred_restart_only_sets_the_profile() {
+        // A standalone machine: Nix from the installer's default profile.
         let fake = Fake::new(|argv| match argv[0].as_str() {
             "readlink" => ok("/nix/store/j1-jacquard\n"),
+            "test" if argv[2].starts_with("/run/current-system") => crate::fake::exit(1, ""),
             _ => ok(""),
         });
         let a = AgentUnit::new(&fake, Duration::from_secs(1)).deferred_restart();
@@ -243,8 +255,11 @@ mod tests {
             fake.lines(),
             [
                 "readlink /nix/var/nix/profiles/jacquard/agent",
+                "test -x /run/current-system/sw/bin/nix-env",
+                "test -x /nix/var/nix/profiles/default/bin/nix-env",
                 "mkdir -p /nix/var/nix/profiles/jacquard",
-                "nix-env -p /nix/var/nix/profiles/jacquard/agent --set /nix/store/j0-jacquard",
+                "/nix/var/nix/profiles/default/bin/nix-env -p /nix/var/nix/profiles/jacquard/agent \
+                 --set /nix/store/j0-jacquard",
             ]
         );
     }

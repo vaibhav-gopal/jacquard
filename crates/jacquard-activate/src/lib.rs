@@ -24,7 +24,7 @@ use jacquard_plan::{Unit, UnitSpec};
 
 pub use agent::AgentUnit;
 pub use app::App;
-pub use backends::{Darwin, HomeManager, Nixos, SYSTEM_PROFILE};
+pub use backends::{Darwin, HomeManager, NIX_ENVS, Nixos, SYSTEM_PROFILE};
 pub use exec::{ExecError, ExecOutput, Executor, Local, Ssh};
 
 /// Default timeout for one activation command (a switch can be slow).
@@ -120,6 +120,9 @@ pub enum ActivateError {
     /// Nothing is active, so there's nothing to roll back to.
     #[error("no current generation of `{0}`; can't guard the activation")]
     NoCurrent(String),
+    /// None of [`NIX_ENVS`] is executable on the target.
+    #[error("no nix-env on {0}: looked for {looked}", looked = NIX_ENVS.join(" and "))]
+    NoNixEnv(String),
 }
 
 impl ActivateError {
@@ -140,6 +143,13 @@ pub trait Activator: fmt::Debug {
     fn rollback(&self, unit: &Unit, to: &StorePath) -> Result<ActivationReport, ActivateError>;
     /// Platform health after activation.
     fn verify(&self, unit: &Unit) -> Result<Health, ActivateError>;
+    /// Whether an activation whose connection dropped is still running:
+    /// `Some` where the platform can tell (NixOS's switch runs in a unit of
+    /// its own), `None` where it can't (a script in the ssh session, which
+    /// may or may not outlive it).
+    fn in_progress(&self, _unit: &Unit) -> Result<Option<bool>, ActivateError> {
+        Ok(None)
+    }
 }
 
 /// The activator for `unit`'s kind, running its commands through `exec`.
@@ -200,6 +210,12 @@ pub(crate) mod fake {
             stderr: stderr.into(),
         })
     }
+
+    /// What ssh writes to stderr on every connection to a host it keeps no
+    /// key for (the VM tests' `UserKnownHostsFile /dev/null`): stderr never
+    /// decides an outcome.
+    pub(crate) const SSH_WARNING: &str =
+        "Warning: Permanently added 'target' (ED25519) to the list of known hosts.\n";
 
     /// `systemctl is-active` of a unit that isn't running (or isn't loaded).
     pub(crate) fn inactive() -> Result<ExecOutput, ExecError> {
