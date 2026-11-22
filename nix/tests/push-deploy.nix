@@ -68,7 +68,9 @@ pkgs.testers.runNixOSTest {
             }).config.system.build.toplevel;
           # A generation that switches fine, then a unit fails a second
           # later (after the switch's own failed-unit check, within the
-          # deployer's health settle time).
+          # deployer's health settle time). AccuracySec pins "a second":
+          # systemd's default (1min) lets the timer fire anywhere from 1s to
+          # 61s after the switch, so the failure raced the settle.
           jacquardUnhealthy =
             (extendModules {
               modules = [
@@ -80,7 +82,10 @@ pkgs.testers.runNixOSTest {
                   };
                   systemd.timers.jacquard-fails = {
                     wantedBy = [ "timers.target" ];
-                    timerConfig.OnActiveSec = "1s";
+                    timerConfig = {
+                      OnActiveSec = "1s";
+                      AccuracySec = "100ms";
+                    };
                   };
                 }
               ];

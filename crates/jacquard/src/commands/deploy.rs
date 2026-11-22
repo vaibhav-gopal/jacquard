@@ -381,23 +381,10 @@ fn deploy(
         opts.name,
         window.as_secs()
     ));
+    // §13.6 step 5: an unhealthy generation is rolled back like a failed
+    // one, by guarded_activate, with the guard still armed.
     let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
-    let mut ok = summarize(&outcome, &mut lines);
-    // §13.6 step 5: an unhealthy generation is rolled back like a failed one.
-    if let Outcome::Activated {
-        previous,
-        health: Health::Unhealthy(_),
-        ..
-    } = &outcome
-    {
-        ok = false;
-        lines.push(rollback_unhealthy(
-            activator.as_ref(),
-            &job.unit,
-            previous,
-            policy,
-        )?);
-    }
+    let ok = summarize(&outcome, &mut lines);
     Ok((ok, lines))
 }
 
@@ -493,21 +480,33 @@ fn show(p: Option<&StorePath>) -> String {
 
 fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
     match outcome {
-        Outcome::Activated {
-            previous,
-            report,
-            health,
-        } => {
+        Outcome::Activated { previous, report } => {
             lines.push(format!("previous  {previous}"));
             lines.push(format!(
                 "result    activated in {:.1}s; reconnected, guard disarmed",
                 report.elapsed.as_secs_f64()
             ));
-            lines.push(match health {
-                Health::Healthy => "health    running".into(),
-                Health::Unhealthy(why) => format!("health    FAILED: {why}"),
+            lines.push("health    running".into());
+            true
+        }
+        Outcome::Unhealthy {
+            previous,
+            report,
+            why,
+            rolled_back,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!(
+                "result    activated in {:.1}s; reconnected",
+                report.elapsed.as_secs_f64()
+            ));
+            lines.push(format!("health    FAILED: {why}"));
+            lines.push(if *rolled_back {
+                format!("rollback  ROLLED BACK to {previous} (unhealthy)")
+            } else {
+                "rollback  none (policy rollback = never)".into()
             });
-            *health == Health::Healthy
+            false
         }
         Outcome::Failed {
             previous,
