@@ -1,4 +1,5 @@
-# cargo-deny policy: `cargo deny --workspace check advisories bans sources` (CI: .github/workflows/deny.yml).
+# cargo-deny policy: `cargo deny --workspace check advisories bans sources`, run by the git hooks with
+# the project's other checks (no CI: the project is closed to contributions, rule ci.closed).
 #
 # Licenses are not checked here: the project is licensed under a combo of the vg-paradigms baseline
 # (.tend/extends.toml), and `tend check` judges every shipping dependency's license against what that

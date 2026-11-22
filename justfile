@@ -11,7 +11,7 @@ build:
 test:
     cargo nextest run --workspace || cargo test --workspace
 
-# Format and lint checks (what CI runs)
+# Format and lint checks (as the git hooks run them)
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
@@ -24,7 +24,7 @@ fmt:
 nix-check:
     nix flake check
 
-# Everything CI checks
+# Lint and test, the Rust checks the git hooks run (there is no CI: rule ci.closed)
 ci: lint test
 
 # Dashboard: typecheck, test and rebuild web/dist (needs bun)
