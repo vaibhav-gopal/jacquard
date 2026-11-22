@@ -145,8 +145,9 @@ pkgs.testers.runNixOSTest {
           target.fail("systemctl list-timers --all --no-legend | grep jacquard-guard")
 
       with subtest("a generation that breaks SSH rolls itself back"):
-          deployer.fail("${deploy broken} > /tmp/deploy.log 2>&1")
+          status, _ = deployer.execute("${deploy broken} > /tmp/deploy.log 2>&1")
           print(deployer.succeed("cat /tmp/deploy.log"))
+          assert status != 0, f"the deploy succeeded (exit {status})"
           # Either the deployer gave up first (UNREACHABLE), or a last
           # reconnect attempt (ssh ConnectTimeout) outlived the window and got
           # through once the guard had restored SSH (ROLLED BACK by the guard).
@@ -161,8 +162,12 @@ pkgs.testers.runNixOSTest {
           deployer.wait_until_succeeds("ssh target true", timeout=60)
 
       with subtest("an unhealthy generation is rolled back"):
-          out = deployer.fail("${deploy unhealthy} 2>&1")
+          # execute, not fail: the output is printed even when the deploy
+          # wrongly succeeds, so the log says what it saw.
+          status, out = deployer.execute("${deploy unhealthy} 2>&1")
           print(out)
+          print(target.succeed("systemctl list-units --failed --no-legend; systemctl is-system-running || true"))
+          assert status != 0, f"the deploy succeeded (exit {status})"
           assert "health    FAILED" in out and "jacquard-fails.service" in out, out
           assert "rollback  ROLLED BACK to ${v2} (unhealthy)" in out, out
           assert current() == "${v2}", current()
