@@ -113,6 +113,7 @@ const BUILDER_PING_TTL: Duration = Duration::from_secs(60);
 #[derive(Debug)]
 pub struct NixFleet {
     nix: Nix,
+    lib_flake: Option<String>,
     source: Option<MachineSource>,
     deployments: Deployments,
     builders: Builders,
@@ -124,7 +125,10 @@ impl NixFleet {
     /// source; a deployments-only controller can do without.
     pub fn new(nix: Nix, lib_flake: Option<String>, builders: Builders) -> Self {
         Self {
-            source: lib_flake.map(|l| MachineSource::new(nix.clone(), l).layered(true)),
+            source: lib_flake
+                .clone()
+                .map(|l| MachineSource::new(nix.clone(), l).layered(true)),
+            lib_flake,
             deployments: Deployments::new(nix.clone()),
             nix,
             builders,
@@ -224,8 +228,13 @@ impl Fleet for NixFleet {
             },
         };
         if let Some(d) = deployments {
-            let (locked, units) = self
-                .deployments
+            // A release is the pair: placement is evaluated with the machine
+            // source, so a device need its machine doesn't state refuses it.
+            let deployments = match (machines, &self.lib_flake) {
+                (Some(m), Some(lib)) => self.deployments.clone().machine_source(lib, m),
+                _ => self.deployments.clone(),
+            };
+            let (locked, units) = deployments
                 .units(d)
                 .map_err(nix_err("evaluating the deployments repo"))?;
             let units: IndexMap<String, Vec<Unit>> =

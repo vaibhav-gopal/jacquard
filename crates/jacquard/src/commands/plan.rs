@@ -82,14 +82,21 @@ pub(crate) fn run(args: &PlanArgs) -> Result<ExitCode> {
     };
 
     let nix = Nix::default().with_timeout(Duration::from_secs(args.timeout));
-    let mut eval = MachineSource::new(nix.clone(), lib_flake)
+    let mut eval = MachineSource::new(nix.clone(), lib_flake.clone())
         .overrides(&overrides)
         .layered(args.layered)
         .jobs(args.jobs)
         .evaluate(&args.machines)
         .map_err(|e| format!("evaluating {}: {}", args.machines, e.detail()))?;
     if let Some(d) = &args.deployments {
+        let machines = eval
+            .plan
+            .sources
+            .machines
+            .clone()
+            .unwrap_or_else(|| args.machines.clone());
         let (locked, units) = Deployments::new(nix)
+            .machine_source(lib_flake, machines)
             .units(d)
             .map_err(|e| format!("evaluating {d}: {}", e.detail()))?;
         let failures = merge_apps(&mut eval.plan, locked, units);

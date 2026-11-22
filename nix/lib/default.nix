@@ -44,7 +44,12 @@ in
   planSchema = 2;
 
   # Machine source → plan machines (DESIGN.md §11.1).
-  inherit (machines) machinesFromFlake machineNames parseHomeName;
+  inherit (machines)
+    machinesFromFlake
+    machineNames
+    machineCapabilities
+    parseHomeName
+    ;
 
   # App manifests (DESIGN.md §5): schema v1, validation, placeholders.
   manifestSchema = manifest.schemaVersion;

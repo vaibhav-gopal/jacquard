@@ -9,7 +9,9 @@
 #                    [apps.<key>] source, app, machine, runtime, policy,
 #                    routes.<r> = { expose, host, via },
 #                    needs.<n> = { secret } | { app }
-#   machines.toml    optional: [machines.<m>] system, hostKey, capabilities;
+#   machines.toml    optional: [machines.<m>] system, hostKey (and, until
+#                    gpu needs move too, capabilities for gpu needs only:
+#                    a machine's capabilities are the machine source's);
 #                    [builders] "<system>" = "<builder>" (e.g. "local",
 #                    "ssh-ng://vgkraken"): when present, every placed app's
 #                    machine system needs an entry (DESIGN.md §4.2, §13.4)
@@ -18,7 +20,15 @@
 #   jacquard.lock    assigned ports (written by `jacquard check --fix-lock`;
 #                    only read here)
 # and returns
-#   errors     every problem found ([] = deployable); `jacquard check`
+#   errors     every problem found from the deployments repo alone; `jacquard
+#              check`. [] is deployable only once the machine-source checks
+#              below also pass: a device need's failures (a kvm need on a
+#              machine that doesn't state kvm) are in capabilityErrors only
+#   machineErrors names, capabilityErrors caps
+#              the checks that need the machine source (its machine names,
+#              its estate.<host>.capabilities), run by whoever evaluates
+#              placement with it at hand (`jacquard check --machines`, the
+#              controller's release evaluation); nobody else runs them
 #   endpoints  { <machine> = [ "<key>.<proc>.<endpoint>" ]; } needing ports
 #   generate   [ { file; recipients; } ] Postgres passwords to generate
 #              (`jacquard check --fix-lock`)
@@ -428,9 +438,12 @@ let
               [ ]
           )
         else if need.type == "device" then
+          # kvm is checked against the machine source's capabilities
+          # (capabilityErrors); gpu against machines.toml until the Devices
+          # fork on what a gpu need asks is decided.
           unknownKeys nat [ ] c
           ++ optional (
-            !(elem need.device ((facts i.machine).capabilities or [ ]))
+            need.device == "gpu" && !(elem need.device ((facts i.machine).capabilities or [ ]))
           ) "${nat}: ${i.machine} doesn't report device `${need.device}` (machines.toml capabilities)"
         else
           [ ];
@@ -776,8 +789,6 @@ in
     ) ks
   ) byMachine;
 
-  # Postgres passwords `jacquard check --fix-lock` generates: encrypted to
-  # the machine's host key, committed like any secret.
   # Errors for machine names the machine source doesn't define (`names`,
   # from jacquard.lib.machineNames): machine names are the machine source's
   # (vg-paradigms' graft 01a16a18-44a6), placement only refers to them.
@@ -801,6 +812,33 @@ in
       filter (x: !(elem x.name names)) named
     );
 
+  # Errors for device needs the machine doesn't state as a capability
+  # (`caps`, { <machine> = [ ids ]; } from jacquard.lib.machineCapabilities
+  # applied to the machine source: its estate.<host>.capabilities). Only
+  # whoever evaluates placement with the machine source at hand can check
+  # these: `jacquard check --machines` and the controller's release
+  # evaluation. A `kvm` need needs the capability `kvm`; a missing id fails
+  # whether the vocabulary lacks it or only the machine does (the vocabulary
+  # is checked where it lives, by thalam). gpu needs are still checked
+  # against machines.toml in `errors`.
+  capabilityErrors =
+    caps:
+    concatMap (
+      k:
+      let
+        i = insts.${k};
+        stated = caps.${i.machine} or [ ];
+        shown = if stated == [ ] then "none" else showList stated;
+        unmet = n: i.manifest.needs.${n}.device == "kvm" && !(elem "kvm" stated);
+      in
+      map (
+        n:
+        "placement apps.${k}.needs.${n}: ${i.machine} doesn't state the capability `kvm` in the machine source (estate.${i.machine}.capabilities: ${shown})"
+      ) (filter unmet (needsOf "device" k))
+    ) (filter (k: insts.${k}.valid && isString insts.${k}.machine) keys);
+
+  # Postgres passwords `jacquard check --fix-lock` generates: encrypted to
+  # the machine's host key, committed like any secret.
   generate = map (
     k:
     let

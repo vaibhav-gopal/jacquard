@@ -3,7 +3,10 @@
 //! `mkDeployments.errors`); no rule is re-implemented here.
 //!
 //! `--machines <FLAKEREF>` also checks that every machine the deployments
-//! repo names (placement, jacquard.toml) is one the machine source defines.
+//! repo names (placement, jacquard.toml) is one the machine source defines,
+//! and that every device need is one its machine states as a capability
+//! (the source's `estate.<host>.capabilities`). Without it, the report says
+//! those checks didn't run.
 //!
 //! `--fix-lock` first brings the deployments repo's `jacquard.lock` in
 //! line with its endpoints (new endpoints get the lowest free port;
@@ -42,7 +45,8 @@ pub(crate) struct CheckArgs {
     pub(crate) fix_lock: bool,
 
     /// The machine source (e.g. `github:me/dotfiles?dir=nix`): every
-    /// machine placement.toml and jacquard.toml name must be one it defines.
+    /// machine placement.toml and jacquard.toml name must be one it defines,
+    /// and state the capabilities its apps' device needs ask for.
     #[arg(long, value_name = "FLAKEREF")]
     pub(crate) machines: Option<String>,
 
@@ -105,10 +109,11 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
         generate_secrets(&nix, &dir, &flakeref)?;
     }
 
-    let machines = match &args.machines {
+    let source = machine_source(args.machines.as_deref());
+    let machines = match source {
         // A local directory is read as Nix would (git+file inside a repo).
         Some(m) if Path::new(m).exists() => local_flake(Path::new(m))?.1,
-        Some(m) => m.clone(),
+        Some(m) => m.to_owned(),
         None => String::new(),
     };
     let report: Report = nix
@@ -120,7 +125,7 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
                 .env("JACQUARD_EVAL_MACHINES", &machines),
         )
         .map_err(|e| format!("evaluating {}: {}", dir.display(), e.detail()))?;
-    let (text, ok) = render(&report);
+    let (text, ok) = render(&report, source.is_some());
     print!("{text}");
     Ok(if ok {
         ExitCode::SUCCESS
@@ -129,7 +134,16 @@ pub(crate) fn run(args: &CheckArgs) -> Result<ExitCode> {
     })
 }
 
-fn render(report: &Report) -> (String, bool) {
+/// The machine source `--machines` gives, if any. An empty or blank value
+/// is none: check.nix skips the source's checks for an empty ref, so the
+/// report must say they didn't run.
+fn machine_source(arg: Option<&str>) -> Option<&str> {
+    arg.map(str::trim).filter(|m| !m.is_empty())
+}
+
+/// The report as text, and whether it passed. `with_machines`: the machine
+/// source was given, so the checks that need it ran.
+fn render(report: &Report, with_machines: bool) -> (String, bool) {
     let mut out = String::new();
     let mut ok = true;
     for (app, errors) in &report.apps {
@@ -137,6 +151,12 @@ fn render(report: &Report) -> (String, bool) {
     }
     if let Some(errors) = &report.deployments {
         section(&mut out, &mut ok, "deployments", errors);
+        if !with_machines {
+            out.push_str(
+                "  (not checked without --machines: machine names, and device needs against \
+                 the capabilities the machine source states)\n",
+            );
+        }
     }
     if report.apps.is_empty() && report.deployments.is_none() {
         out.push_str("nothing to check: no jacquardApps and no `jacquard` output\n");
@@ -335,16 +355,43 @@ mod tests {
             r#"{ "apps": { "hello": [], "bad": ["schema: expected 1"] }, "deployments": [] }"#,
         )
         .unwrap();
-        let (text, ok) = render(&report);
+        let (text, ok) = render(&report, true);
         assert!(!ok);
         assert_eq!(
             text,
             "app hello: ok\napp bad: 1 error(s)\n  - schema: expected 1\ndeployments: ok\n"
         );
         let empty: Report = serde_json::from_str(r#"{ "apps": {}, "deployments": null }"#).unwrap();
-        assert!(!render(&empty).1);
+        assert!(!render(&empty, true).1);
         let fine: Report = serde_json::from_str(r#"{ "apps": {}, "deployments": [] }"#).unwrap();
-        assert!(render(&fine).1);
+        assert!(render(&fine, true).1);
+    }
+
+    #[test]
+    fn says_what_went_unchecked_without_machines() {
+        let fine: Report = serde_json::from_str(r#"{ "apps": {}, "deployments": [] }"#).unwrap();
+        let (text, ok) = render(&fine, false);
+        assert!(ok);
+        assert_eq!(
+            text,
+            "deployments: ok\n  (not checked without --machines: machine names, and device needs \
+             against the capabilities the machine source states)\n"
+        );
+        // A project's apps alone need no machine source.
+        let apps: Report =
+            serde_json::from_str(r#"{ "apps": { "hello": [] }, "deployments": null }"#).unwrap();
+        assert_eq!(render(&apps, false).0, "app hello: ok\n");
+    }
+
+    #[test]
+    fn an_empty_machine_source_is_none() {
+        assert_eq!(machine_source(None), None);
+        assert_eq!(machine_source(Some("")), None);
+        assert_eq!(machine_source(Some("  ")), None);
+        assert_eq!(
+            machine_source(Some(" github:me/dotfiles?dir=nix ")),
+            Some("github:me/dotfiles?dir=nix")
+        );
     }
 
     #[test]

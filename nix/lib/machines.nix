@@ -68,6 +68,22 @@ let
       ++ map (n: (parseHomeName n).host) (attrNames (flake.homeConfigurations or { }))
     );
 
+  # The capabilities a machine source states for its machines, where thalam
+  # reads them: its `estate.<host>.capabilities` export, ids in the estate's
+  # capability vocabulary. { <host> = [ ids ]; }; no `estate` output, or no
+  # entry for a host, states none. Placement's device needs are checked
+  # against it (mkDeployments' capabilityErrors).
+  #
+  # Jacquard itself evaluates no configuration here, but the source's export
+  # may: vg-dotfiles' `estate.<host>` is that host's `config.estate.export`,
+  # so reading a host's capabilities evaluates its module config, and a host
+  # whose config fails to evaluate fails the check. Only NixOS and nix-darwin
+  # hosts have `estate` entries there, so a home-manager-only (standalone)
+  # machine states no capabilities, and a device need placed on one can't
+  # pass.
+  machineCapabilities =
+    flake: builtins.mapAttrs (_: e: e.capabilities or [ ]) (flake.estate or { });
+
   overrideKeys = [
     "address"
     "exclude"
@@ -224,5 +240,10 @@ let
       filterAttrs (n: _: !(excluded n)) all;
 in
 {
-  inherit machinesFromFlake machineNames parseHomeName;
+  inherit
+    machinesFromFlake
+    machineNames
+    machineCapabilities
+    parseHomeName
+    ;
 }

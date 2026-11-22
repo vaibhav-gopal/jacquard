@@ -203,12 +203,13 @@ fn resolve_machine(args: &DeployArgs, nix: &Nix) -> Result<(Machine, Option<Stri
         .clone()
         .or_else(lib_flake::default_lib_flake)
         .ok_or("can't locate Jacquard's Nix library; pass --jacquard-flake <FLAKEREF>")?;
-    let (locked, mut machine) = MachineSource::new(nix.clone(), lib_flake)
+    let (locked, mut machine) = MachineSource::new(nix.clone(), lib_flake.clone())
         .layered(true)
         .evaluate_machine(flakeref, &args.machine)
         .map_err(|e| format!("evaluating {}: {}", args.machine, e.detail()))?;
     if let Some(d) = &args.deployments {
         let (_, mut units) = Deployments::new(nix.clone())
+            .machine_source(lib_flake, locked.clone())
             .units(d)
             .map_err(|e| format!("evaluating {d}: {}", e.detail()))?;
         machine
