@@ -511,7 +511,7 @@ mod tests {
         Fake::new(move |a| {
             let a: Vec<&str> = a.iter().map(String::as_str).collect();
             match a.as_slice() {
-                ["readlink", "-e", _] => ok(&format!("{}\n", profile.borrow())),
+                ["readlink", _] => ok(&format!("{}\n", profile.borrow())),
                 ["cat", p] if p.starts_with(V1) => {
                     ok(&meta(&["jacquard-app-hello-old.service"], "svc:old"))
                 }
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(
             fake.lines(),
             [
-                format!("readlink -e {p}"),
+                format!("readlink {p}"),
                 format!("cat {V2}/meta.json"),
                 format!("cat {V1}/meta.json"),
                 "rm -rf /run/jacquard/secrets/hello".into(),

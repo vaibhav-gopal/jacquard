@@ -39,18 +39,56 @@ pub(crate) fn step(
     }
 }
 
-/// `readlink -e <link>` as a store path; `None` if it doesn't resolve.
+/// The most links [`resolve`] follows before giving up.
+const MAX_HOPS: usize = 8;
+
+/// The store path `link` leads to, following it one plain `readlink` (no
+/// flags) at a time until a target is under `/nix/store/`: macOS's
+/// `readlink` has no `-e`, and root's PATH over ssh there is only
+/// `/usr/bin:/bin:/usr/sbin:/sbin`. A relative target (a profile's
+/// `system-42-link`) resolves against the link's directory.
+///
+/// `None` if `link`, or a link it leads to, is missing or not a symlink
+/// (`readlink` exits 1 and says nothing). A `readlink` that fails any other
+/// way (not found, an unsupported option) is [`ActivateError::Failed`]
+/// with its exit code and stderr, so a broken command never reads as "no
+/// generation". A chain that leaves the store is
+/// [`ActivateError::InvalidStorePath`].
 pub(crate) fn resolve(
     exec: &dyn Executor,
     timeout: Duration,
     link: &str,
 ) -> Result<Option<StorePath>, ActivateError> {
-    let out = exec.run(&argv(&["readlink", "-e", link]), timeout)?;
-    let target = out.stdout.trim();
-    if !out.success() || target.is_empty() {
-        return Ok(None);
+    let mut at = link.to_owned();
+    for _ in 0..MAX_HOPS {
+        let cmd = argv(&["readlink", &at]);
+        let out = exec.run(&cmd, timeout)?;
+        if !out.success() {
+            if out.code == Some(1) && out.stderr.trim().is_empty() {
+                return Ok(None);
+            }
+            return Err(ActivateError::Failed {
+                step: cmd.join(" "),
+                target: exec.target(),
+                code: out.code,
+                stderr: out.stderr,
+            });
+        }
+        let target = out.stdout.trim();
+        if target.is_empty() {
+            return Ok(None);
+        }
+        at = if target.starts_with('/') {
+            target.to_owned()
+        } else {
+            let dir = at.rsplit_once('/').map_or("", |(dir, _)| dir);
+            format!("{dir}/{target}")
+        };
+        if at.starts_with("/nix/store/") {
+            return StorePath::new(at).map(Some);
+        }
     }
-    StorePath::new(target).map(Some)
+    Err(ActivateError::InvalidStorePath(at))
 }
 
 /// Run the steps in order; the last one's output is the report's log.
@@ -73,9 +111,18 @@ pub(crate) fn run_steps(
     })
 }
 
-/// `nix-env -p /nix/var/nix/profiles/system --set <path>`.
-fn set_system_profile(path: &StorePath) -> Vec<String> {
-    argv(&["nix-env", "-p", SYSTEM_PROFILE, "--set", path.as_str()])
+/// `<path>/sw/bin/nix-env -p /nix/var/nix/profiles/system --set <path>`:
+/// the generation's own `nix-env`, so it runs whatever the remote PATH is
+/// (root's over ssh on macOS has no Nix in it). The activators and the
+/// guard's rollback both set the profile this way.
+pub(crate) fn set_system_profile(path: &StorePath) -> Vec<String> {
+    vec![
+        path.join("sw/bin/nix-env"),
+        "-p".into(),
+        SYSTEM_PROFILE.into(),
+        "--set".into(),
+        path.to_string(),
+    ]
 }
 
 /// NixOS and NixOS-WSL: set the system profile, then
@@ -173,8 +220,11 @@ impl Activator for Nixos<'_> {
 /// (`<path>/activate`, which links `/run/current-system` last), not yet run
 /// on a Mac; the first push deploy to vgmacbook is its test. Unlike the
 /// NixOS switch it runs in the SSH session itself, so a dropped connection
-/// can stop it part-way; the connectivity guard's launchd job then restores
-/// the previous generation.
+/// can stop it part-way. If the deployer reconnects within the guard
+/// window, it finds the guard's launchd job still pending and the new
+/// generation not active, and rolls back itself as for a failed activation
+/// ([`crate::guard::guarded_activate`]); only if it can't reconnect does the
+/// launchd job restore the previous generation.
 #[derive(Debug, Clone, Copy)]
 pub struct Darwin<'a> {
     exec: &'a dyn Executor,
@@ -212,21 +262,35 @@ impl Activator for Darwin<'_> {
     }
 
     /// `activate` links `/run/current-system` to its generation as its last
-    /// step, so once it ran to the end the link and the system profile
-    /// resolve to the same store path.
+    /// step, so once it ran to the end the link and the system profile are
+    /// the same file: `test /run/current-system -ef
+    /// /nix/var/nix/profiles/system` (POSIX `test`, the same on macOS).
+    /// This is activation completed, not service health. When they differ,
+    /// both are resolved to say what each is.
     fn verify(&self, _unit: &Unit) -> Result<Health, ActivateError> {
+        let cmd = argv(&["test", CURRENT_SYSTEM, "-ef", SYSTEM_PROFILE]);
+        let out = self.exec.run(&cmd, self.timeout)?;
+        match out.code {
+            Some(0) => return Ok(Health::Healthy),
+            Some(1) => {}
+            _ => {
+                return Err(ActivateError::Failed {
+                    step: cmd.join(" "),
+                    target: self.exec.target(),
+                    code: out.code,
+                    stderr: out.stderr,
+                });
+            }
+        }
         let current = resolve(self.exec, self.timeout, CURRENT_SYSTEM)?;
         let profile = resolve(self.exec, self.timeout, SYSTEM_PROFILE)?;
-        Ok(match (current, profile) {
-            (Some(current), Some(profile)) if current == profile => Health::Healthy,
-            (None, _) => Health::Unhealthy(format!(
-                "{CURRENT_SYSTEM} doesn't resolve: activation didn't finish"
-            )),
-            (_, None) => Health::Unhealthy(format!("{SYSTEM_PROFILE} doesn't resolve")),
-            (Some(current), Some(profile)) => Health::Unhealthy(format!(
+        Ok(Health::Unhealthy(match (current, profile) {
+            (None, _) => format!("{CURRENT_SYSTEM} doesn't resolve: activation didn't finish"),
+            (_, None) => format!("{SYSTEM_PROFILE} doesn't resolve"),
+            (Some(current), Some(profile)) => format!(
                 "activation didn't finish: {CURRENT_SYSTEM} is {current}, the system profile is {profile}"
-            )),
-        })
+            ),
+        }))
     }
 }
 
@@ -313,7 +377,7 @@ mod tests {
         assert_eq!(
             fake.lines(),
             [
-                format!("nix-env -p /nix/var/nix/profiles/system --set {NEW}"),
+                format!("{NEW}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {NEW}"),
                 format!(
                     "systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER --collect \
                      --no-ask-password --pipe --quiet --service-type=exec \
@@ -338,7 +402,7 @@ mod tests {
     #[test]
     fn failed_step_stops_the_sequence() {
         let fake = Fake::new(|argv| {
-            if argv[0] == "nix-env" {
+            if argv[0].ends_with("/sw/bin/nix-env") {
                 exit(1, "permission denied")
             } else {
                 ok("")
@@ -362,7 +426,7 @@ mod tests {
             a.current(&system()).unwrap(),
             Some(StorePath::new(OLD).unwrap())
         );
-        assert_eq!(fake.lines(), ["readlink -e /run/current-system"]);
+        assert_eq!(fake.lines(), ["readlink /run/current-system"]);
 
         let missing = Fake::new(|_| exit(1, ""));
         let a = Nixos::new(&missing, Duration::from_secs(1));
@@ -370,7 +434,60 @@ mod tests {
 
         let weird = Fake::new(|_| ok("/etc/evil\n"));
         let a = Nixos::new(&weird, Duration::from_secs(1));
-        assert!(a.current(&system()).is_err());
+        assert!(matches!(
+            a.current(&system()),
+            Err(ActivateError::InvalidStorePath(p)) if p == "/etc/evil"
+        ));
+    }
+
+    #[test]
+    fn resolve_follows_relative_profile_links_with_plain_readlink() {
+        // /nix/var/nix/profiles/system -> system-42-link -> the store path.
+        let fake = Fake::new(|argv| match argv[1].as_str() {
+            "/nix/var/nix/profiles/system" => ok("system-42-link\n"),
+            "/nix/var/nix/profiles/system-42-link" => ok("/nix/store/d42-darwin-system\n"),
+            _ => exit(1, ""),
+        });
+        assert_eq!(
+            resolve(&fake, Duration::from_secs(1), SYSTEM_PROFILE).unwrap(),
+            Some(StorePath::new("/nix/store/d42-darwin-system").unwrap())
+        );
+        assert_eq!(
+            fake.lines(),
+            [
+                "readlink /nix/var/nix/profiles/system",
+                "readlink /nix/var/nix/profiles/system-42-link",
+            ]
+        );
+        // A dangling link in the chain doesn't resolve.
+        let dangling = Fake::new(|argv| match argv[1].as_str() {
+            "/nix/var/nix/profiles/system" => ok("system-42-link\n"),
+            _ => exit(1, ""),
+        });
+        assert_eq!(
+            resolve(&dangling, Duration::from_secs(1), SYSTEM_PROFILE).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_readlink_that_cant_run_is_an_error_not_a_missing_link() {
+        for (code, stderr) in [
+            (
+                1,
+                "readlink: illegal option -- e\nusage: readlink [-fn] [file ...]",
+            ),
+            (127, "sh: readlink: command not found"),
+        ] {
+            let fake = Fake::new(move |_| exit(code, stderr));
+            let err = Darwin::new(&fake, Duration::from_secs(1))
+                .current(&unit(r#"{"id":"system","kind":"darwin"}"#))
+                .unwrap_err();
+            assert!(
+                matches!(&err, ActivateError::Failed { code: Some(c), stderr: s, .. } if *c == code && s == stderr),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]
@@ -410,7 +527,8 @@ mod tests {
         assert_eq!(
             fake.lines(),
             [
-                "nix-env -p /nix/var/nix/profiles/system --set /nix/store/d-darwin-system",
+                "/nix/store/d-darwin-system/sw/bin/nix-env -p /nix/var/nix/profiles/system \
+                 --set /nix/store/d-darwin-system",
                 "/nix/store/d-darwin-system/activate",
             ]
         );
@@ -420,17 +538,35 @@ mod tests {
     fn darwin_verify_compares_current_system_with_the_profile() {
         const GEN: &str = "/nix/store/d2-darwin-system";
         let darwin = unit(r#"{"id":"system","kind":"darwin"}"#);
+        // A target where /run/current-system links straight to `current`
+        // and the profile through system-2-link to `profile` ("" = missing).
         let health = |current: &'static str, profile: &'static str| {
             let fake = Fake::new(move |argv| {
-                let target = if argv[2] == CURRENT_SYSTEM {
-                    current
-                } else {
-                    profile
+                let link = |target: &str| {
+                    if target.is_empty() {
+                        exit(1, "")
+                    } else {
+                        ok(&format!("{target}\n"))
+                    }
                 };
-                if target.is_empty() {
-                    exit(1, "")
-                } else {
-                    ok(&format!("{target}\n"))
+                match argv[0].as_str() {
+                    "test" => exit(
+                        if !current.is_empty() && current == profile {
+                            0
+                        } else {
+                            1
+                        },
+                        "",
+                    ),
+                    _ => match argv[1].as_str() {
+                        CURRENT_SYSTEM => link(current),
+                        SYSTEM_PROFILE => link(if profile.is_empty() {
+                            ""
+                        } else {
+                            "system-2-link"
+                        }),
+                        _ => link(profile),
+                    },
                 }
             });
             let h = Darwin::new(&fake, Duration::from_secs(1))
@@ -443,17 +579,24 @@ mod tests {
         assert_eq!(h, Health::Healthy);
         assert_eq!(
             lines,
-            [
-                "readlink -e /run/current-system",
-                "readlink -e /nix/var/nix/profiles/system",
-            ]
+            ["test /run/current-system -ef /nix/var/nix/profiles/system"]
         );
+        let (h, lines) = health("/nix/store/d1-darwin-system", GEN);
         assert_eq!(
-            health("/nix/store/d1-darwin-system", GEN).0,
+            h,
             Health::Unhealthy(format!(
                 "activation didn't finish: /run/current-system is /nix/store/d1-darwin-system, \
                  the system profile is {GEN}"
             ))
+        );
+        assert_eq!(
+            lines,
+            [
+                "test /run/current-system -ef /nix/var/nix/profiles/system",
+                "readlink /run/current-system",
+                "readlink /nix/var/nix/profiles/system",
+                "readlink /nix/var/nix/profiles/system-2-link",
+            ]
         );
         assert!(
             matches!(health("", GEN).0, Health::Unhealthy(why) if why.contains("doesn't resolve"))
@@ -461,6 +604,13 @@ mod tests {
         assert!(
             matches!(health(GEN, "").0, Health::Unhealthy(why) if why.contains("profiles/system"))
         );
+
+        // `test` failing to run is an error, not an unfinished activation.
+        let broken = Fake::new(|_| exit(2, "test: unknown operator -ef"));
+        assert!(matches!(
+            Darwin::new(&broken, Duration::from_secs(1)).verify(&darwin),
+            Err(ActivateError::Failed { code: Some(2), .. })
+        ));
     }
 
     #[test]
@@ -480,7 +630,7 @@ mod tests {
             fake.lines(),
             [
                 "printenv HOME",
-                "readlink -e /home/vg/.local/state/home-manager/gcroots/current-home",
+                "readlink /home/vg/.local/state/home-manager/gcroots/current-home",
                 "/nix/store/h2-hm/activate",
             ]
         );

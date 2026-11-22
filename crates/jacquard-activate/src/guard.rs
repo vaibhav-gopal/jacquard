@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use jacquard_plan::{Unit, UnitSpec};
 
-use crate::backends::SYSTEM_PROFILE;
+use crate::backends::set_system_profile;
 use crate::exec::{ExecError, Executor};
 use crate::{ActivateError, ActivationReport, Activator, Health, StorePath, quote};
 
@@ -71,21 +71,12 @@ impl GuardKind {
 /// The steps that restore `to` for `unit` (run by the guard, as root for
 /// system units, as the user for home-manager).
 fn rollback_steps(unit: &Unit, to: &StorePath) -> Result<Vec<Vec<String>>, ActivateError> {
-    let set_profile = || {
-        vec![
-            to.join("sw/bin/nix-env"),
-            "-p".into(),
-            SYSTEM_PROFILE.into(),
-            "--set".into(),
-            to.to_string(),
-        ]
-    };
     Ok(match &unit.spec {
         UnitSpec::Nixos { .. } => vec![
-            set_profile(),
+            set_system_profile(to),
             vec![to.join("bin/switch-to-configuration"), "switch".into()],
         ],
-        UnitSpec::Darwin {} => vec![set_profile(), vec![to.join("activate")]],
+        UnitSpec::Darwin {} => vec![set_system_profile(to), vec![to.join("activate")]],
         UnitSpec::HomeManager { .. } => vec![vec![to.join("activate")]],
         other => return Err(ActivateError::Unsupported(other.kind())),
     })
@@ -145,6 +136,9 @@ impl Guard {
             format!("--description=Jacquard connectivity guard: roll back to {to}"),
             format!("--on-active={secs}s"),
             "--timer-property=AccuracySec=1s".into(),
+            // Unload the timer once it fired and its rollback finished, so
+            // stopping it afterwards fails and [`Guard::disarm`] can tell.
+            "--timer-property=RemainAfterElapse=no".into(),
         ]);
         cmd.extend(
             steps
@@ -213,10 +207,36 @@ impl Guard {
         Self::disarm_command_for(self.kind, &self.name)
     }
 
-    /// Stop the timer over a fresh connection. `Ok(true)` if it was
-    /// stopped, `Ok(false)` if `systemctl` failed (e.g. it already fired).
+    /// The argv that asks whether the guard `name` has fired: its service's
+    /// state (`inactive` until the timer starts it), or `None` for launchd,
+    /// whose job removes itself once it ran.
+    pub fn state_command_for(kind: GuardKind, name: &str) -> Option<Vec<String>> {
+        let service = format!("{name}.service");
+        match kind {
+            GuardKind::Systemd => Some(vec!["systemctl".into(), "is-active".into(), service]),
+            GuardKind::SystemdUser => Some(vec![
+                "systemctl".into(),
+                "--user".into(),
+                "is-active".into(),
+                service,
+            ]),
+            GuardKind::Launchd => None,
+        }
+    }
+
+    /// Stop the timer over a fresh connection. `Ok(true)` if the guard was
+    /// still pending (stopped before it fired, so nothing rolled back);
+    /// `Ok(false)` if it had fired (its rollback ran or is running) or is
+    /// gone. On systemd the service's state is read first (a timer that
+    /// fired stays loaded while its rollback runs); a launchd job that ran
+    /// has removed itself, so `launchctl remove` fails.
     pub fn disarm(&self, exec: &dyn Executor) -> Result<bool, ExecError> {
-        Ok(exec.run(&self.disarm_command(), COMMAND_TIMEOUT)?.success())
+        let fired = match Self::state_command_for(self.kind, &self.name) {
+            Some(cmd) => exec.run(&cmd, COMMAND_TIMEOUT)?.stdout.trim() != "inactive",
+            None => false,
+        };
+        let stopped = exec.run(&self.disarm_command(), COMMAND_TIMEOUT)?.success();
+        Ok(stopped && !fired)
     }
 }
 
@@ -314,9 +334,9 @@ pub fn guarded_activate(
     };
 
     // Reconnect: every attempt is a fresh ssh connection.
-    loop {
+    let pending = loop {
         match guard.disarm(exec) {
-            Ok(_) => break,
+            Ok(pending) => break pending,
             Err(ExecError::Unreachable { detail, .. }) => {
                 if Instant::now() + opts.retry >= guard.deadline() {
                     return Ok(Outcome::Unreachable { previous, detail });
@@ -325,11 +345,29 @@ pub fn guarded_activate(
             }
             Err(e) => return Err(e.into()),
         }
-    }
+    };
 
     let current = activator.current(unit)?;
     if current.as_ref() != Some(new) {
-        return Ok(Outcome::RolledBackByGuard { previous, current });
+        if !pending {
+            return Ok(Outcome::RolledBackByGuard { previous, current });
+        }
+        // The guard hadn't fired, so nothing rolled back: the activation
+        // didn't take (darwin's and home-manager's `activate` run in the
+        // SSH session, and a dropped connection can stop them part-way).
+        // The guard is disarmed now, so roll back here.
+        let error = format!(
+            "{new} isn't active after the switch (active: {}), and the guard hadn't fired",
+            current.as_ref().map_or("nothing", StorePath::as_str)
+        );
+        if opts.rollback_on_failure {
+            activator.rollback(unit, &previous)?;
+        }
+        return Ok(Outcome::Failed {
+            previous,
+            error,
+            rolled_back: opts.rollback_on_failure,
+        });
     }
     thread::sleep(opts.settle);
     let health = activator.verify(unit)?;
@@ -354,7 +392,7 @@ mod tests {
 
     use super::*;
     use crate::Nixos;
-    use crate::fake::{Fake, exit, ok, unreachable};
+    use crate::fake::{Fake, exit, inactive, ok, unreachable};
 
     const NEW: &str = "/nix/store/new-nixos-system";
     const OLD: &str = "/nix/store/old-nixos-system";
@@ -396,6 +434,7 @@ mod tests {
                 &format!("--description=Jacquard connectivity guard: roll back to {OLD}"),
                 "--on-active=90s",
                 "--timer-property=AccuracySec=1s",
+                "--timer-property=RemainAfterElapse=no",
                 &format!(
                     "--property=ExecStartPre={OLD}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {OLD}"
                 ),
@@ -415,6 +454,9 @@ mod tests {
         Fake::new(move |argv| {
             if argv[0] == "readlink" {
                 return ok(&format!("{}\n", cur.get()));
+            }
+            if argv[0] == "systemctl" && argv[1] == "is-active" {
+                return inactive();
             }
             if argv[0] == "systemd-run" && argv.iter().any(|a| a.starts_with(NEW)) {
                 cur.set(NEW);
@@ -440,19 +482,21 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "-e",                      // readlink: previous
+                "/run/current-system",     // readlink: previous
                 "--unit=jacquard-guard-1", // arm
                 "-p",                      // nix-env --set
                 "-E",                      // systemd-run switch
+                "is-active",               // disarm: has the guard fired?
                 "stop",                    // disarm
-                "-e",                      // readlink: confirm
+                "/run/current-system",     // readlink: confirm
                 "is-system-running",       // verify
                 "--failed",
             ]
         );
         assert!(lines[1].contains(&format!("--set {OLD}")));
         assert!(lines[3].contains(&format!("{NEW}/bin/switch-to-configuration")));
-        assert_eq!(lines[4], "systemctl stop jacquard-guard-1.timer");
+        assert_eq!(lines[4], "systemctl is-active jacquard-guard-1.service");
+        assert_eq!(lines[5], "systemctl stop jacquard-guard-1.timer");
     }
 
     #[test]
@@ -471,8 +515,8 @@ mod tests {
         let lines = fake.lines();
         assert!(lines[4].ends_with(&format!("--set {OLD}")), "{lines:#?}");
         assert!(lines[5].contains(&format!("{OLD}/bin/switch-to-configuration switch")));
-        assert_eq!(lines[6], "systemctl stop jacquard-guard-1.timer");
-        assert_eq!(lines.len(), 7);
+        assert_eq!(lines[7], "systemctl stop jacquard-guard-1.timer");
+        assert_eq!(lines.len(), 8);
     }
 
     #[test]
@@ -500,7 +544,7 @@ mod tests {
             !fake
                 .lines()
                 .iter()
-                .any(|l| l.contains(&format!("--set {OLD}")) && l.starts_with("nix-env"))
+                .any(|l| l.starts_with(&format!("{OLD}/sw/bin/nix-env")))
         );
     }
 
@@ -509,6 +553,7 @@ mod tests {
         let attempts = Cell::new(0);
         let fake = Fake::new(move |argv| match argv[0].as_str() {
             "readlink" => ok(&format!("{NEW}\n")),
+            "systemctl" if argv[1] == "is-active" => inactive(),
             "systemctl" if argv[1] == "stop" => {
                 attempts.set(attempts.get() + 1);
                 if attempts.get() < 3 {
@@ -538,15 +583,182 @@ mod tests {
 
     #[test]
     fn detects_a_guard_that_already_fired() {
-        // The switch "succeeds" but current-system never moves to NEW.
+        // The switch "succeeds" but current-system never moves to NEW: the
+        // guard fired and finished, so its timer is unloaded.
         let fake = Fake::new(|argv| match argv[0].as_str() {
             "readlink" => ok(&format!("{OLD}\n")),
+            "systemctl" if argv[1] == "is-active" => inactive(),
             "systemctl" => exit(5, "Unit jacquard-guard-1.timer not loaded."),
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
         let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
         assert!(matches!(out, Outcome::RolledBackByGuard { .. }), "{out:?}");
+
+        // Still rolling back: the timer is loaded (stop succeeds) but its
+        // service runs. Reported as the guard's, with no second rollback.
+        let running = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemctl" if argv[1] == "is-active" => Ok(crate::ExecOutput {
+                code: Some(3),
+                stdout: "activating\n".into(),
+                stderr: String::new(),
+            }),
+            _ => ok(""),
+        });
+        let a = Nixos::new(&running, Duration::from_secs(1));
+        let out = guarded_activate(&a, &running, &system(), &new(), &opts(60)).unwrap();
+        assert!(matches!(out, Outcome::RolledBackByGuard { .. }), "{out:?}");
+        assert!(
+            !running
+                .lines()
+                .iter()
+                .any(|l| l.starts_with(&format!("{OLD}/sw/bin/nix-env")))
+        );
+    }
+
+    #[test]
+    fn a_pending_guard_and_an_inactive_generation_is_a_failed_activation() {
+        // NixOS: the switch reported success, the guard hadn't fired, yet
+        // /run/current-system is still OLD.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemctl" if argv[1] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(&out, Outcome::Failed { rolled_back: true, error, .. }
+                if error.contains("the guard hadn't fired")),
+            "{out:?}"
+        );
+        let lines = fake.lines();
+        assert_eq!(
+            lines[4..],
+            [
+                "systemctl is-active jacquard-guard-1.service".to_owned(),
+                "systemctl stop jacquard-guard-1.timer".into(),
+                "readlink /run/current-system".into(),
+                format!("{OLD}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {OLD}"),
+                format!(
+                    "systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER --collect \
+                     --no-ask-password --pipe --quiet --service-type=exec \
+                     --unit=jacquard-switch-to-configuration --wait \
+                     {OLD}/bin/switch-to-configuration switch"
+                ),
+            ]
+        );
+
+        // rollback = never: reported failed, left as it is.
+        let mut never = opts(60);
+        never.rollback_on_failure = false;
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemctl" if argv[1] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fake, &system(), &new(), &never).unwrap();
+        assert!(
+            matches!(
+                out,
+                Outcome::Failed {
+                    rolled_back: false,
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+        assert_eq!(fake.lines().len(), 7);
+    }
+
+    #[test]
+    fn darwin_reconnecting_inside_the_window_rolls_back_an_unfinished_activation() {
+        // `activate` dies with the SSH session; the deployer reconnects
+        // before the launchd job fires and removes it (pending).
+        let darwin: Unit = serde_json::from_str(r#"{"id":"system","kind":"darwin"}"#).unwrap();
+        const D0: &str = "/nix/store/d0-darwin-system";
+        const D1: &str = "/nix/store/d1-darwin-system";
+        let dropped = Cell::new(false);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{D0}\n")),
+            a if a == format!("{D1}/activate") && !dropped.get() => {
+                dropped.set(true);
+                unreachable()
+            }
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        let mut o = opts(60);
+        o.kind = GuardKind::Launchd;
+        let out = guarded_activate(&a, &fake, &darwin, &StorePath::new(D1).unwrap(), &o).unwrap();
+        assert!(
+            matches!(&out, Outcome::Failed { rolled_back: true, previous, .. } if previous.as_str() == D0),
+            "{out:?}"
+        );
+        assert_eq!(
+            fake.lines()[2..],
+            [
+                format!("{D1}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {D1}"),
+                format!("{D1}/activate"),
+                "launchctl remove jacquard-guard-1".into(),
+                "readlink /run/current-system".into(),
+                format!("{D0}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {D0}"),
+                format!("{D0}/activate"),
+            ]
+        );
+
+        // The job already ran (and removed itself): the guard rolled back.
+        let fired = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{D0}\n")),
+            "launchctl" if argv[1] == "remove" => {
+                exit(3, "Could not find service \"jacquard-guard-1\" in domain")
+            }
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fired, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fired, &darwin, &StorePath::new(D1).unwrap(), &o).unwrap();
+        assert!(matches!(out, Outcome::RolledBackByGuard { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn home_manager_reconnecting_inside_the_window_rolls_back_an_unfinished_activation() {
+        let hm: Unit =
+            serde_json::from_str(r#"{"id":"home","kind":"home-manager","user":"vg"}"#).unwrap();
+        const H0: &str = "/nix/store/h0-home-manager-generation";
+        const H1: &str = "/nix/store/h1-home-manager-generation";
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "printenv" => ok("/home/vg\n"),
+            "readlink" => ok(&format!("{H0}\n")),
+            "systemctl" if argv[2] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
+        let mut o = opts(60);
+        o.kind = GuardKind::SystemdUser;
+        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o).unwrap();
+        assert!(
+            matches!(
+                &out,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+        assert_eq!(
+            fake.lines()[3..],
+            [
+                format!("{H1}/activate"),
+                "systemctl --user is-active jacquard-guard-1.service".into(),
+                "systemctl --user stop jacquard-guard-1.timer".into(),
+                "printenv HOME".into(),
+                "readlink /home/vg/.local/state/home-manager/gcroots/current-home".into(),
+                format!("{H0}/activate"),
+            ]
+        );
     }
 
     #[test]
@@ -578,7 +790,8 @@ mod tests {
             cmd.join(" "),
             "systemd-run --user --unit=jacquard-guard-2 \
              --description=Jacquard connectivity guard: roll back to /nix/store/h1-home-manager-generation \
-             --on-active=30s --timer-property=AccuracySec=1s -- \
+             --on-active=30s --timer-property=AccuracySec=1s \
+             --timer-property=RemainAfterElapse=no -- \
              /nix/store/h1-home-manager-generation/activate"
         );
         assert_eq!(

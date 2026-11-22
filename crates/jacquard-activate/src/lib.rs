@@ -201,6 +201,15 @@ pub(crate) mod fake {
         })
     }
 
+    /// `systemctl is-active` of a unit that isn't running (or isn't loaded).
+    pub(crate) fn inactive() -> Result<ExecOutput, ExecError> {
+        Ok(ExecOutput {
+            code: Some(3),
+            stdout: "inactive\n".into(),
+            stderr: String::new(),
+        })
+    }
+
     pub(crate) fn unreachable() -> Result<ExecOutput, ExecError> {
         Err(ExecError::Unreachable {
             target: "fake".into(),

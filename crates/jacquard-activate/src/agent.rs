@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(
             fake.lines(),
             [
-                "readlink -e /nix/var/nix/profiles/jacquard/agent",
+                "readlink /nix/var/nix/profiles/jacquard/agent",
                 "mkdir -p /nix/var/nix/profiles/jacquard",
                 "nix-env -p /nix/var/nix/profiles/jacquard/agent --set /nix/store/j0-jacquard",
             ]
