@@ -1,0 +1,130 @@
+{
+  "id": "01a201fa-6296-760b-a9e7-9b56463104be",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Carries out the user's decision of 2026-11-22: Jacquard's Nix checks declare that they need Nix, so a machine without it skips them.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "node.check.set",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "check": {
+        "kind": "test",
+        "name": "nix flake check",
+        "run": "nix flake check -L",
+        "code": "nix/tests/**",
+        "notes": "Every flake check below. Needs Nix: a machine without it (vghydra's Windows side) skips it; on Windows it runs inside NixOS-WSL. The VM tests need x86_64-linux with KVM (no `kvm` id in the capability vocabulary yet, so that need isn't declared).",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests",
+        "run": "nix build .#checks.x86_64-linux.lib-tests -L",
+        "code": "nix/tests/default.nix",
+        "notes": "Pure eval of machinesFromFlake against fake configurations (harness.nix).",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests-nixos",
+        "run": "nix build .#checks.x86_64-linux.lib-tests-nixos -L",
+        "code": "nix/tests/nixos.nix",
+        "notes": "machinesFromFlake against real nixosSystem configurations; Linux only.",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39ac483e32a0",
+      "check": {
+        "kind": "test",
+        "name": "lib-tests-apps",
+        "run": "nix build .#checks.x86_64-linux.lib-tests-apps -L",
+        "code": "nix/tests/apps.nix",
+        "notes": "Manifest schema errors, placeholders, the port lock, wiring and golden renderer output.",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39fafc18cbcc",
+      "check": {
+        "kind": "test",
+        "name": "push-deploy",
+        "run": "nix build .#checks.x86_64-linux.push-deploy -L",
+        "code": "nix/tests/push-deploy.nix",
+        "notes": "NixOS VM test (KVM): deploy --push of a layered config, and the connectivity guard rolling back a config that drops SSH.",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39e5ca104129",
+      "check": {
+        "kind": "test",
+        "name": "pull-deploy",
+        "run": "nix build .#checks.x86_64-linux.pull-deploy -L",
+        "code": "nix/tests/pull-deploy.nix",
+        "notes": "NixOS VM test (KVM): controller + agent; signed cache, convergence, guard rollback, offline catch-up. Releases are injected with --store-path.",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "node.check.set",
+      "node": "01a10afe-f5e3-7798-a5ba-39df9a0d1e01",
+      "check": {
+        "kind": "test",
+        "name": "app-deploy",
+        "run": "nix build .#checks.x86_64-linux.app-deploy -L",
+        "code": "nix/tests/app-deploy.nix",
+        "notes": "NixOS VM test (KVM): the hello example app hardened, state across generations, secret, health rollback, --rollback; a fake tailscale records ingress.",
+        "needs": [
+          "nix"
+        ]
+      }
+    },
+    {
+      "op": "claim.add",
+      "id": "01a201fa-41c3-73fa-aedc-667e7af73667",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Jacquard's Nix checks need `nix`; a machine without Nix skips them",
+      "why": "The user decided on 2026-11-22: every Nix check (nix flake check, lib-tests, lib-tests-nixos, lib-tests-apps and the VM tests push-deploy, pull-deploy, app-deploy) declares needs = [\"nix\"], so a machine without Nix (vghydra's Windows side, where the commit hook couldn't run them) skips them instead of failing; a later tend round makes Windows hosts with a NixOS-WSL distro run them there. `nix` is in the estate's capability vocabulary (vg-dotfiles exports it on every host using only vocabulary ids; thalam's note 01a1c20b). The VM tests also need KVM, but the vocabulary has no `kvm` yet (vg-dotfiles' graft 01a1c1db-427e asks vg-paradigms for it), so a `kvm` need would match no machine; their KVM need stays in their notes until the id exists. The earlier claim that the VM tests already declare kvm was wrong: they only said so in notes."
+    }
+  ],
+  "at": 1795329516182,
+  "from_draft": "01a201f7-fa10-72be-826a-7319d6d36708",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "1ae4188a-51c7-4787-a489-963139ff909a",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-goal-land-jacquard-round-1-c56204a510af",
+    "branch": "hub/goal-land-jacquard-round-1-c56204a510af",
+    "commit": "1a255ce",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "worker": "c56204a510af"
+  }
+}

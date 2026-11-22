@@ -1,0 +1,80 @@
+{
+  "id": "01a201fd-1434-7514-9218-3d327124ad25",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Records why round 1's commits couldn't land in this session, the follow-up that marks its todos done once they do, and the stale CI references a review of the change found.",
+  "why": "it builds on 1 change(s) still waiting, so it waits with them",
+  "ops": [
+    {
+      "op": "journal.add",
+      "id": "01a201fd-0e65-7638-a982-4c1ecf98208b",
+      "kind": "obstacle",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "title": "Round 1's commits wait on the user's accepts: the commit hook can't pass on vghydra's Windows side",
+      "body": "Hub worker, 2026-11-22, branch hub/goal-land-jacquard-round-1-c56204a510af. The capabilities commit (code, docs, review fixes) is refused because the hook runs nix flake check, lib-tests and lib-tests-apps, which fail in 0.3s with no `nix` on Windows; cargo tests, clippy and fmt pass. It commits once proposal 01a201fa (needs = [\"nix\"] on every Nix check) is accepted, so this machine skips them. The render + ci.yml removal commit is refused for the broken code link Jacquard -> .github/workflows/*, which proposal 01a201e3's unlink fixes. Both changes are left staged in the worktree. The Nix checks themselves passed against this change in the NixOS-WSL distro (vgwsl2), run by the hub session.",
+      "supersedes": null,
+      "refs": [
+        "proposal:01a201fa-6296..04be",
+        "proposal:01a201e3-75a1..a3cc"
+      ]
+    },
+    {
+      "op": "todo.add",
+      "id": "01a201fd-0e65-7638-a982-4c1f88c11ab5",
+      "title": "Commit round 1 on hub/goal-land-jacquard-round-1-c56204a510af, then mark the capabilities and baseline-render todos done",
+      "body": "Once proposals 01a201fa and 01a201e3 are accepted: commit the staged capabilities change (the files under crates/, nix/, examples/ and DESIGN.md) and then the render + .github/workflows/ci.yml removal (AGENTS.md, .tend/generated.json) as two commits. Then mark done todo 01a1c2a8-9f65..1962 (capabilities from the machine source's export) and the 'Baseline release 2026.10.6 to 2026.10.24: render again' todos (01a19083..0181 through 01a19cf5..6ebb), citing the commits.",
+      "by": "agent",
+      "refs": [
+        "tend/todo/01a1c2a8-9f65-7538-bff1-ec2026bb1962",
+        "tend/todo/01a19083-bdc8-74cd-81a8-290217ab0181",
+        "tend/todo/01a19cf5-ce16-74d6-969b-f870a9336ebb"
+      ],
+      "waits_on": [
+        {
+          "on": "proposal:01a201fa-6296..04be"
+        },
+        {
+          "on": "proposal:01a201e3-75a1..a3cc"
+        }
+      ],
+      "milestone": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a201fd-0e65-7638-a982-4c205ddd6118",
+      "title": "Clear what the CI removal left stale: todo 01a15f4f..395d, graft 01a19343, deny.toml's header",
+      "body": "A review of round 1 found three things that still assume CI: (1) todo 01a15f4f-d018..395d says CI's nix flake check runs the VM tests on push, and waits on GitHub Actions billing and `gh run rerun`; with CI gone, the VM tests run on a Nix remote builder with KVM (todo 01a1c2a8-9f65..079e), so the todo should wait on that instead, or be folded into it. (2) graft 01a19343-1d93..ba91 (CI takes its toolchain from rust-toolchain.toml, rule rust.ci-reads-toolchain) is moot with no workflow: answer or decline it with why. (3) deny.toml:1 says `CI: .github/workflows/deny.yml`, a file that doesn't exist (and the project renders no deny.yml, being closed); it should say the commit and push hooks run it.",
+      "by": "agent",
+      "refs": [
+        "tend/todo/01a15f4f-d018-701b-bc15-831df63c395d",
+        "graft:01a19343-1d93..ba91",
+        "code:Jacquard/deny.toml"
+      ],
+      "waits_on": [
+        {
+          "on": "proposal:01a201e3-75a1..a3cc"
+        }
+      ],
+      "milestone": null
+    }
+  ],
+  "at": 1795329692723,
+  "after": [
+    "01a201e3-75a1-7257-b761-22946684a3cc"
+  ],
+  "from_draft": "01a201f7-fa10-72be-826a-7319d6d36708",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "1ae4188a-51c7-4787-a489-963139ff909a",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-goal-land-jacquard-round-1-c56204a510af",
+    "branch": "hub/goal-land-jacquard-round-1-c56204a510af",
+    "commit": "c62e81f",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "worker": "c56204a510af"
+  }
+}
