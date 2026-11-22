@@ -208,6 +208,6 @@ Continuous deployment for Nix-built machines and apps across a fleet over Tailsc
 - Small footprint: one binary, SQLite, a Nix library; Jacquard's flake takes only nixpkgs and crane, the deployments repo depends on Jacquard, and Jacquard and app projects depend on nothing of the user's.
 - Destinations are NixOS, NixOS-WSL, nix-darwin and standalone Nix on any systemd Linux or macOS: apps need only Nix, an init system Jacquard can drive (systemd or launchd) and the agent, not NixOS. NixOS, NixOS-WSL and nix-darwin deploy their full system; other systemd Linux machines (Ubuntu, Debian, Raspberry Pi OS, Ubuntu-on-WSL, a VPS) and macOS with Nix only get a home unit (system-manager later); macOS runs native apps only.
 - Workspace lints deny unsafe code and warn on unwrap and printing
-- MSRV 1.89 for rusqlite 0.41
+- MSRV 1.89, which rusqlite 0.43 fits
 
 The rest of the design (every area's claims, the decisions behind them, the roadmap) is in tend: its MCP server, or `tend design`.

@@ -110,6 +110,37 @@ let
       ];
     };
 
+    # The machine source's estate export, read without evaluating a
+    # configuration (`explosive`'s throw when forced); a host with no
+    # capabilities entry, or no `estate` output at all, states none.
+    machine_capabilities_from_the_estate_export = {
+      expr = {
+        stated = jacquardLib.machineCapabilities (
+          explosive
+          // {
+            estate = {
+              boom.capabilities = [
+                "kvm"
+                "vulkan"
+              ];
+              quiet.services = [ ];
+            };
+          }
+        );
+        noExport = jacquardLib.machineCapabilities explosive;
+      };
+      expected = {
+        stated = {
+          boom = [
+            "kvm"
+            "vulkan"
+          ];
+          quiet = [ ];
+        };
+        noExport = { };
+      };
+    };
+
     lists_every_machine = {
       expr = builtins.attrNames machines;
       expected = [

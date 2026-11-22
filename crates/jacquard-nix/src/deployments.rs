@@ -28,19 +28,42 @@ const EXPR: &str = include_str!("deployments.nix");
 #[derive(Debug, Clone)]
 pub struct Deployments {
     nix: Nix,
+    /// (Jacquard's flake, the locked machine source) to check device needs
+    /// against.
+    source: Option<(String, String)>,
 }
 
 impl Deployments {
     /// Evaluate with `nix`.
     pub fn new(nix: Nix) -> Self {
-        Self { nix }
+        Self { nix, source: None }
+    }
+
+    /// Evaluate placement together with the machine source `machines` (a
+    /// locked ref: the other half of a release), so device needs are checked
+    /// against the capabilities it states (`estate.<host>.capabilities`,
+    /// read by `lib_flake`'s `lib.machineCapabilities`): [`Deployments::errors`]
+    /// lists the failures and [`Deployments::units`] refuses while any fails.
+    pub fn machine_source(
+        mut self,
+        lib_flake: impl Into<String>,
+        machines: impl Into<String>,
+    ) -> Self {
+        self.source = Some((lib_flake.into(), machines.into()));
+        self
     }
 
     fn eval(&self, flakeref: &str, what: &str) -> Eval {
-        Eval::expr(EXPR)
+        let eval = Eval::expr(EXPR)
             .impure()
             .env("JACQUARD_EVAL_DEPLOYMENTS", flakeref)
-            .env("JACQUARD_EVAL_WHAT", what)
+            .env("JACQUARD_EVAL_WHAT", what);
+        match &self.source {
+            Some((lib, machines)) => eval
+                .env("JACQUARD_EVAL_LIB_FLAKE", lib)
+                .env("JACQUARD_EVAL_MACHINES", machines),
+            None => eval,
+        }
     }
 
     /// The locked ref and every machine's app units (drvPaths only).
@@ -119,6 +142,26 @@ mod tests {
             [
                 ("JACQUARD_EVAL_DEPLOYMENTS".into(), "path:/d".into()),
                 ("JACQUARD_EVAL_WHAT".into(), "errors".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn passes_the_machine_source_for_capability_checks() {
+        let d = Deployments::new(Nix::default()).machine_source("path:/j", "github:a/b/rev");
+        let cmd = Nix::default().eval_command(&d.eval("path:/d", "units"));
+        let envs: Vec<(String, String)> = cmd
+            .get_envs()
+            .iter()
+            .map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into()))
+            .collect();
+        assert_eq!(
+            envs,
+            [
+                ("JACQUARD_EVAL_DEPLOYMENTS".into(), "path:/d".into()),
+                ("JACQUARD_EVAL_WHAT".into(), "units".into()),
+                ("JACQUARD_EVAL_LIB_FLAKE".into(), "path:/j".into()),
+                ("JACQUARD_EVAL_MACHINES".into(), "github:a/b/rev".into()),
             ]
         );
     }

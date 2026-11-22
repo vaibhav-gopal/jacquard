@@ -1266,7 +1266,15 @@ let
               device = "kvm";
             };
           };
-          native = (needsWith kvm { }).apps.notes.units."jacquard-app-notes-web.service";
+          kvmApp = needsWith kvm { };
+          native = kvmApp.apps.notes.units."jacquard-app-notes-web.service";
+          # What the machine source states, as jacquard.lib.machineCapabilities
+          # reads it from its estate export.
+          stating =
+            caps:
+            kvmApp.capabilityErrors (
+              jacquardLib.machineCapabilities { estate.demo.capabilities = caps; }
+            );
           inContainer = (needsWith kvm { placement = lib.recursiveUpdate needsPlacement { apps.notes.runtime = "container"; }; }).apps.notes.units."jacquard-app-notes-web.service";
           # A machine that reports a GPU (manyhands' graft 01a10e59-e48c).
           withGpu = lib.recursiveUpdate (builtins.fromTOML (builtins.readFile ./fixtures/needs/machines.toml)) {
@@ -1297,8 +1305,25 @@ let
               };
             } { }
           ).errors;
+          # kvm: the machine source's capabilities, not machines.toml (which
+          # has none), so placement alone has no error for it.
+          kvmPlacementErrors = kvmApp.errors;
+          kvmStated = stating [
+            "kvm"
+            "vulkan"
+          ];
+          kvmNotStated = stating [ "vulkan" ];
+          kvmNothingStated = kvmApp.capabilityErrors (jacquardLib.machineCapabilities { });
         };
       expected = {
+        kvmPlacementErrors = [ ];
+        kvmStated = [ ];
+        kvmNotStated = [
+          "placement apps.notes.needs.vm: demo doesn't state the capability `kvm` in the machine source (estate.demo.capabilities: vulkan)"
+        ];
+        kvmNothingStated = [
+          "placement apps.notes.needs.vm: demo doesn't state the capability `kvm` in the machine source (estate.demo.capabilities: none)"
+        ];
         native = [
           "DevicePolicy=closed"
           "DeviceAllow=/dev/kvm rw"
