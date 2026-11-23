@@ -1,8 +1,8 @@
 # Jacquard: design
 
 > Draft. This describes Jacquard after its rebuild around Clan: the manifest,
-> its validation, local runs, the systemd renderer and port allocation exist;
-> the Clan service (phase 2) is designed here but not written.
+> its validation, local runs, the systemd renderer, port allocation and the
+> Clan service exist; the Clan service hasn't deployed a real app yet.
 
 ## 1. The idea
 
@@ -18,9 +18,8 @@ code for it.
 Jacquard adds the missing piece: an **app manifest** that the app's author
 writes as plain data in the app's own flake (`jacquardApps.<name>`). The
 manifest says how the app runs. It never says where. Jacquard validates
-manifests and renders them into systemd units, and in phase 2 a Clan service
-built from the manifest, so an operator places an app with Clan's inventory
-without writing module code.
+manifests and renders them into systemd units and a Clan service, so an
+operator places an app with Clan's inventory without writing module code.
 
 ## 2. Who owns what
 
@@ -145,24 +144,61 @@ This is pending on Clan: Clan doesn't allocate ports, and its endpoint
 exports carry none today. If they gain an optional port, allocation may move
 there.
 
-## 6. Phase 2: the Clan service
+## 6. The Clan service
 
-`jacquard.lib.mkClanService manifest` will return a Clan service module, so
-an app's flake exports `clan.modules.<app> = jacquard.lib.mkClanService
-self.jacquardApps.<app>;` and an operator places it with Clan's inventory
-(`module.input`). It maps:
+`jacquard.lib.mkClanService { flake; app; }` returns a Clan service module
+(`_class = "clan.service"`), so an app's flake exports
 
-| Manifest | Clan |
-|----------|------|
-| processes | the systemd renderer's units, in the machine's NixOS configuration |
-| `needs.<n>.type = "secret"` | a vars generator whose file the unit loads |
-| `state` (and `backup`) | `clan.core.state` |
-| routes | the `endpoints.hosts` export (Clan's certificates and DNS) |
-| ports | `allocatePorts` over the apps on the machine |
+```nix
+clan.modules.hello = jacquard.lib.mkClanService { flake = self; app = "hello"; };
+```
 
-Tailscale serve for routes is planned as a separate Clan service with a
-serve role, and an optional `port` on Clan's endpoint exports as a design
-question for Clan.
+and an operator places it with Clan's inventory (`module.input`). It takes
+the flake rather than the manifest alone because the manifest names neither
+the app nor its packages: `flake.jacquardApps.<app>` is the manifest and
+`flake.packages.<system>` the packages its processes name. An invalid
+manifest fails when the service is loaded.
+
+The service has one role, `default`. Its settings are generated from the
+manifest, so a name the manifest doesn't declare is an error:
+
+| Setting | What the operator sets |
+|---------|------------------------|
+| `routes.<r>.host` | The hostname a route is served at (unset: loopback only). |
+| `ports."<proc>.<endpoint>"` | A port pin, instead of an allocated port. |
+| `needs.<n>` | Another app's route URL, for each `type = "app"` need (required). |
+| `params.<n>` | The manifest's parameters (default: the manifest's default). |
+
+On each machine, an instance's NixOS module maps the manifest:
+
+| Manifest | Clan / NixOS |
+|----------|--------------|
+| processes | the systemd renderer's units in `systemd.units`, started by `multi-user.target` (timers by `timers.target`) |
+| `needs.<n>.type = "secret"` | a vars generator `jacquard-<app>-<n>` with one hidden prompt; the unit loads its file with `LoadCredential` |
+| `state.backup = true` | `clan.core.state.jacquard-<app>` (`/var/lib/private/jacquard/<app>`, where a dynamic user's state lives) |
+| routes | the `endpoints.hosts` export (Clan's certificates and DNS); `{route.<r>.url}` is `https://<host>`, or the loopback address without one |
+| ports | `allocatePorts` over every Jacquard app on the machine |
+
+**Ports across apps.** An instance sees only its own service's instances,
+never other apps', so ports can't be allocated in `perInstance`. Each app's
+NixOS module instead adds its endpoints to a NixOS option shared by every
+Jacquard app on the machine (`jacquard.endpoints`, with pins in
+`jacquard.portPins`); one module, imported once by its `key`, allocates
+`jacquard.ports` over the whole list. Unpinned ports follow the sorted list,
+so placing a new app can renumber the others: all loopback, and all
+redeployed together.
+
+**Serving routes.** The export gives a route a name and a certificate;
+nothing in Jacquard proxies to it. Each machine publishes its apps' routes as
+`jacquard.apps.<app>.routes.<r>` (`host`, `address`, `url`, `prefix`,
+`websockets`) for a proxy module to read. A Clan service with a
+`tailscale serve` role is planned for that, and an optional `port` on Clan's
+endpoint exports is a question for Clan.
+
+**Limits.** An app is placed at most once per machine (its units, state and
+secrets are named after the app; a second instance conflicts on
+`jacquard.apps.<app>.instance`). Linux only: the service renders systemd
+units. Backups copy the state directory while the app runs.
 
 ## 7. Out of scope
 
@@ -178,7 +214,11 @@ bin-pack (placement is declared); and isn't a CI system.
 | `nix/lib/manifest.nix` | Schema, validation, placeholders. |
 | `nix/lib/ports.nix` | Port allocation. |
 | `nix/renderers/` | `common.nix` (processes, health, secret wrappers), `systemd.nix`, `dev.nix`. |
-| `nix/tests/apps.nix` | Evaluation tests for all of the above. |
+| `nix/lib/clan.nix` | The Clan service (`mkClanService`) and the machine's shared options. |
+| `nix/tests/apps.nix` | Evaluation tests for the manifest, ports and renderers. |
+| `nix/tests/clan-service.nix` | The Clan service placed in a NixOS configuration, without Clan (a stub of its options). |
+| `nix/tests/clan/` | The Clan service through Clan itself: a minimal clan with one machine (a flake of its own). |
+| `nix/tests/fixtures/` | Real manifests the tests run. |
 | `crates/jacquard` | The CLI: `check` and `dev`. |
 | `crates/jacquard-nix` | `nix eval` and `nix build` over an argv-only process runner. |
 | `examples/hello-app` | A small app with its manifest. |

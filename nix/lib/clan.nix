@@ -1,0 +1,327 @@
+# The Clan service (DESIGN.md §6): an app's manifest → a `clan.service`
+# module, so the app's own flake exports
+#
+#   clan.modules.<app> = jacquard.lib.mkClanService { flake = self; app = "<app>"; };
+#
+# and an operator places it with Clan's inventory (`module.input`), writing
+# no module code. One role, `default`; per machine it renders the app's
+# systemd units with the systemd renderer and wires in what Clan owns:
+#
+#   needs.<n>.type = "secret"   a vars generator `jacquard-<app>-<n>`, one
+#                               prompt; the unit loads its file through
+#                               LoadCredential
+#   state.backup = true         clan.core.state.jacquard-<app>
+#   routes                      the `endpoints.hosts` export (Clan's
+#                               certificates and DNS), from the hostnames
+#                               the operator sets per placement
+#   ports                       allocatePorts over every Jacquard app on the
+#                               machine, through the shared NixOS options
+#                               below (`jacquard.*`)
+#
+# Ports: an instance only sees its own service's instances (Clan's `roles`),
+# never other apps', so allocation can't happen in perInstance. Instead each
+# app's NixOS module adds its endpoints to `jacquard.endpoints`, and one
+# module shared by all of them (deduplicated by its `key`) allocates
+# `jacquard.ports` over the machine's whole list. Unpinned ports depend on
+# the sorted list, so placing a new app may renumber others (all of them
+# loopback, all redeployed together); `settings.ports` pins one.
+#
+# One instance of an app per machine: units, state and secrets are named
+# after the app, not the instance.
+#
+# Its own design node, Jacquard / Nix library / Clan service, is proposed;
+# until it's accepted the file is tagged to the library.
+# tend: Jacquard / Nix library
+{
+  lib,
+  manifest,
+  ports,
+  systemd,
+}:
+let
+  inherit (lib)
+    attrNames
+    elem
+    filter
+    filterAttrs
+    genAttrs
+    hasSuffix
+    listToAttrs
+    mapAttrs
+    mapAttrs'
+    mapAttrsToList
+    mkOption
+    nameValuePair
+    optionalAttrs
+    types
+    ;
+
+  # The options every Jacquard app on a machine shares. Imported by each
+  # app's NixOS module; the module system imports a `key` once, so apps from
+  # flakes pinning different Jacquard revisions still share one allocation
+  # (the first one imported defines it: keep this interface stable, and bump
+  # the key's version if it ever has to change).
+  machineModule = {
+    key = "jacquard/clan-machine/v1";
+    _file = ./clan.nix;
+    imports = [
+      (
+        { config, ... }:
+        {
+          options.jacquard = {
+            endpoints = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              internal = true;
+              description = "Every endpoint of the Jacquard apps on this machine, as `<app>.<process>.<endpoint>`.";
+            };
+            portPins = mkOption {
+              type = types.attrsOf types.port;
+              default = { };
+              description = "Endpoints (`<app>.<process>.<endpoint>`) pinned to a port; set per placement through the instance's `ports`.";
+            };
+            portRange = mkOption {
+              type = types.submodule {
+                options.start = mkOption { type = types.port; };
+                options.end = mkOption { type = types.port; };
+              };
+              default = ports.defaultRange;
+              description = "The loopback ports Jacquard allocates from on this machine.";
+            };
+            ports = mkOption {
+              type = types.attrsOf types.port;
+              readOnly = true;
+              description = "The port each endpoint got: `<app>.<process>.<endpoint>` → port.";
+            };
+            apps = mkOption {
+              description = "Each Jacquard app on this machine: the instance that placed it, its routes (for a proxy to serve) and the renderer's meta.";
+              default = { };
+              type = types.attrsOf (
+                types.submodule {
+                  options = {
+                    instance = mkOption {
+                      type = types.str;
+                      description = "The Clan instance that placed it. An app is placed at most once per machine: two instances conflict here.";
+                    };
+                    routes = mkOption {
+                      default = { };
+                      type = types.attrsOf (
+                        types.submodule {
+                          options = {
+                            host = mkOption { type = types.nullOr types.str; };
+                            address = mkOption {
+                              type = types.str;
+                              description = "Where the route's endpoint listens: `127.0.0.1:<port>`.";
+                            };
+                            url = mkOption { type = types.str; };
+                            prefix = mkOption { type = types.enum [ "supported" "root-only" ]; };
+                            websockets = mkOption { type = types.bool; };
+                          };
+                        }
+                      );
+                    };
+                    meta = mkOption {
+                      type = types.attrs;
+                      description = "The systemd renderer's meta: units, units to start, health checks and probes, graces.";
+                    };
+                  };
+                }
+              );
+            };
+          };
+          config.jacquard.ports = ports.allocate {
+            inherit (config.jacquard) endpoints;
+            lock = config.jacquard.portPins;
+            range = { inherit (config.jacquard.portRange) start end; };
+          };
+        }
+      )
+    ];
+  };
+
+  mkClanService =
+    { flake, app }:
+    let
+      m = manifest.assertValid app (
+        flake.jacquardApps.${app} or (throw "jacquard: the flake has no jacquardApps.${app}")
+      );
+      needsOf = type: attrNames (filterAttrs (_: n: n.type == type) (m.needs or { }));
+      secretNeeds = needsOf "secret";
+      appNeeds = needsOf "app";
+      routes = m.routes or { };
+      endpoints = manifest.endpoints m;
+      backup = (m.state or null) != null && (m.state.backup or false);
+      generator = n: "jacquard-${app}-${n}";
+      key = pe: "${app}.${pe}";
+    in
+    if !(elem "linux" m.platforms) then
+      throw "jacquard: app `${app}` isn't built for linux (platforms), and its Clan service renders systemd units"
+    else
+      {
+        _class = "clan.service";
+        manifest = {
+          name = app;
+          description = m.description or "Jacquard app ${app}";
+          categories = [ "Utility" ];
+          readme = ''
+            ${m.description or "Jacquard app `${app}`"}.
+
+            Rendered by Jacquard from the app's manifest (`jacquardApps.${app}`):
+            one hardened systemd service per process, secrets from Clan vars,
+            state backed up through `clan.core.state` where the manifest asks,
+            and routes exported as `endpoints.hosts`. Place it with the
+            `default` role; its settings are the route hostnames, port pins,
+            other apps' URLs and the manifest's parameters.
+          '';
+          exports.out = [ "endpoints" ];
+        };
+
+        roles.default = {
+          description = "A machine that runs ${app}.";
+
+          # What the operator sets per placement. Generated from the
+          # manifest, so a name it doesn't declare is an error.
+          interface =
+            { ... }:
+            {
+              options = {
+                routes = mapAttrs (r: _: {
+                  host = mkOption {
+                    type = types.nullOr types.str;
+                    default = null;
+                    example = "${app}.example.org";
+                    description = "The hostname route `${r}` is served at, exported as an endpoint (Clan's certificates and DNS). Unset: the route stays on loopback.";
+                  };
+                }) routes;
+                ports = genAttrs endpoints (
+                  pe:
+                  mkOption {
+                    type = types.nullOr types.port;
+                    default = null;
+                    description = "Pin endpoint `${pe}` to this loopback port instead of allocating one.";
+                  }
+                );
+                needs = genAttrs appNeeds (
+                  n:
+                  mkOption {
+                    type = types.str;
+                    description = "The URL of `${m.needs.${n}.app}`'s route `${m.needs.${n}.endpoint}`, which this app needs as `${n}`.";
+                  }
+                );
+                params = mapAttrs (
+                  n: d:
+                  mkOption {
+                    type = types.str;
+                    inherit (d) default;
+                    description = d.description or "The manifest's parameter `${n}`.";
+                  }
+                ) (m.params or { });
+              };
+            };
+
+          perInstance =
+            {
+              settings,
+              instanceName,
+              mkExports,
+              ...
+            }:
+            let
+              hosts = filter (h: h != null) (mapAttrsToList (_: r: r.host) settings.routes);
+            in
+            {
+              exports = mkExports { endpoints.hosts = hosts; };
+
+              nixosModule =
+                { config, pkgs, ... }:
+                let
+                  system = pkgs.stdenv.hostPlatform.system;
+                  machine = config.networking.hostName;
+                  port = pe: config.jacquard.ports.${key pe};
+                  address = r: "127.0.0.1:${toString (port routes.${r}.endpoint)}";
+                  host = r: settings.routes.${r}.host;
+                  routeUrl = r: if host r != null then "https://${host r}" else "http://${address r}";
+                  inst = {
+                    inherit app machine;
+                    manifest = m;
+                    packages =
+                      flake.packages.${system}
+                        or (throw "jacquard: app `${app}` has no packages for ${system} (the machine `${machine}`)");
+                    ctx = {
+                      inherit app machine port routeUrl;
+                      inherit (settings) params;
+                      needUrl = n: settings.needs.${n};
+                      # Clan serves a route at its own hostname's root.
+                      routePrefix = _: "";
+                    };
+                    secrets = map (n: {
+                      name = n;
+                      path = config.clan.core.vars.generators.${generator n}.files.value.path;
+                    }) secretNeeds;
+                    routes = mapAttrs (r: _: routeUrl r) routes;
+                  };
+                  rendered = systemd.render { inherit pkgs inst; };
+                  wantedBy =
+                    name:
+                    if !(elem name rendered.meta.start) then
+                      [ ]
+                    else if hasSuffix ".timer" name then
+                      [ "timers.target" ]
+                    else
+                      [ "multi-user.target" ];
+                in
+                {
+                  imports = [ machineModule ];
+
+                  jacquard.endpoints = map key endpoints;
+                  jacquard.portPins = mapAttrs' (pe: p: nameValuePair (key pe) p) (
+                    filterAttrs (_: p: p != null) settings.ports
+                  );
+                  jacquard.apps.${app} = {
+                    instance = instanceName;
+                    routes = mapAttrs (r: v: {
+                      host = host r;
+                      address = address r;
+                      url = routeUrl r;
+                      prefix = v.prefix or "supported";
+                      websockets = v.websockets or false;
+                    }) routes;
+                    inherit (rendered) meta;
+                  };
+
+                  systemd.units = mapAttrs (name: text: {
+                    inherit text;
+                    wantedBy = wantedBy name;
+                  }) rendered.units;
+
+                  # One prompt per secret, asked by `clan vars generate`; the
+                  # value never reaches the store or the inventory.
+                  clan.core.vars.generators = listToAttrs (
+                    map (
+                      n:
+                      nameValuePair (generator n) {
+                        prompts.value = {
+                          description = "The secret `${n}` of the app `${app}`";
+                          type = "hidden";
+                          persist = false;
+                        };
+                        files.value.secret = true;
+                        script = ''cat "$prompts/value" > "$out/value"'';
+                      }
+                    ) secretNeeds
+                  );
+
+                  # With DynamicUser, StateDirectory= keeps the data under
+                  # /var/lib/private (/var/lib/jacquard/<app> is a symlink
+                  # to it), so that's what is backed up.
+                  clan.core.state = optionalAttrs backup {
+                    "jacquard-${app}".folders = [ "/var/lib/private/jacquard/${app}" ];
+                  };
+                };
+            };
+        };
+      };
+in
+{
+  inherit mkClanService machineModule;
+}
