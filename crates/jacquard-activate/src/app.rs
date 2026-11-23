@@ -7,7 +7,8 @@
 //! 1. decrypts its secrets with the machine's SSH host key into
 //!    `/run/jacquard/secrets/<app>/` (dir 0700, files 0400, root; units read
 //!    them with `LoadCredential=`, so only the app's dynamic user sees them);
-//! 2. sets the profile (`nix-env --set`; rollback: `--rollback`);
+//! 2. sets the profile (`nix-env --set`; rollback: `--rollback`), with the
+//!    target's `nix-env` ([`crate::NIX_ENVS`]);
 //! 3. stops units the previous generation had and this one doesn't;
 //! 4. relinks units through the app host (`jacquard-apphost.service`) and
 //!    reloads systemd;
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 use jacquard_plan::Unit;
 use serde::Deserialize;
 
-use crate::backends::{argv, resolve, run_steps, step};
+use crate::backends::{argv, nix_env, resolve, run_steps, step};
 use crate::exec::Executor;
 use crate::{ActivateError, ActivationReport, Activator, Health, StorePath};
 
@@ -267,8 +268,9 @@ impl<'a> App<'a> {
         let Some(first) = first.filter(|f| Some(*f) != grace) else {
             return Ok(grace.unwrap_or(HEALTH_TIMEOUT));
         };
+        let nix_env = nix_env(self.exec, self.timeout)?;
         let out = self.exec.run(
-            &argv(&["nix-env", "-p", &Self::profile(app), "--list-generations"]),
+            &argv(&[&nix_env, "-p", &Self::profile(app), "--list-generations"]),
             self.timeout,
         )?;
         let generations = out.stdout.lines().filter(|l| !l.trim().is_empty()).count();
@@ -302,13 +304,15 @@ impl<'a> App<'a> {
     }
 
     /// The commands of an activation, in order; ingress is reconciled
-    /// after them ([`App::apply`]).
+    /// after them ([`App::apply`]). `set_profile`: the target's `nix-env`
+    /// ([`crate::NIX_ENVS`]) to set the profile with, or `None` when it
+    /// has already moved.
     pub fn activate_commands(
         app: &str,
         path: &StorePath,
         new: &Meta,
         old: Option<&Meta>,
-        set_profile: bool,
+        set_profile: Option<&str>,
     ) -> Vec<Vec<String>> {
         let dir = format!("{SECRETS_DIR}/{app}");
         let profile = Self::profile(app);
@@ -330,9 +334,9 @@ impl<'a> App<'a> {
                 cmds.push(argv(&["chmod", "0400", &out]));
             }
         }
-        if set_profile {
+        if let Some(nix_env) = set_profile {
             cmds.push(argv(&["mkdir", "-p", APPS_PROFILE_DIR]));
-            cmds.push(argv(&["nix-env", "-p", &profile, "--set", path.as_str()]));
+            cmds.push(argv(&[nix_env, "-p", &profile, "--set", path.as_str()]));
         }
         let gone: Vec<&String> = old
             .map(|o| o.start.iter().filter(|u| !new.start.contains(u)).collect())
@@ -364,13 +368,11 @@ impl<'a> App<'a> {
         let new = self.meta(path)?;
         // A broken previous generation must not block replacing it.
         let old = previous.and_then(|p| self.meta(p).ok());
-        let cmds = Self::activate_commands(
-            app,
-            path,
-            &new,
-            old.as_ref(),
-            matches!(profile, Profile::Set(_)),
-        );
+        let nix_env = match profile {
+            Profile::Set(_) => Some(nix_env(self.exec, self.timeout)?),
+            Profile::Moved => None,
+        };
+        let cmds = Self::activate_commands(app, path, &new, old.as_ref(), nix_env.as_deref());
         let report = run_steps(self.exec, self.timeout, path, &cmds)?;
         let old_ingress = old.map(|o| o.ingress).unwrap_or_default();
         let remove: Vec<IngressRoute> = old_ingress
@@ -386,10 +388,11 @@ impl<'a> App<'a> {
     pub fn rollback_generation(&self, unit: &Unit) -> Result<ActivationReport, ActivateError> {
         let app = Self::name(unit)?;
         let previous = self.current(unit)?;
+        let nix_env = nix_env(self.exec, self.timeout)?;
         step(
             self.exec,
             self.timeout,
-            &argv(&["nix-env", "-p", &Self::profile(app), "--rollback"]),
+            &argv(&[&nix_env, "-p", &Self::profile(app), "--rollback"]),
         )?;
         let now = self
             .current(unit)?
@@ -433,8 +436,9 @@ impl Activator for App<'_> {
         let app = Self::name(unit)?;
         let previous = self.current(unit)?;
         let profile = Self::profile(app);
+        let nix_env = nix_env(self.exec, self.timeout)?;
         let back = self.exec.run(
-            &argv(&["nix-env", "-p", &profile, "--rollback"]),
+            &argv(&[&nix_env, "-p", &profile, "--rollback"]),
             self.timeout,
         )?;
         if back.success() && self.current(unit)?.as_ref() == Some(to) {
@@ -480,8 +484,10 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::fake::{Fake, exit, ok};
+    use crate::fake::{Fake, SSH_WARNING, exit, ok};
 
+    /// The app's profile.
+    const P: &str = "/nix/var/nix/profiles/jacquard/apps/hello";
     const V1: &str = "/nix/store/v1-jacquard-app-hello";
     const V2: &str = "/nix/store/v2-jacquard-app-hello";
     const AGE: &str = "/nix/store/a-age/bin/age";
@@ -511,7 +517,7 @@ mod tests {
         Fake::new(move |a| {
             let a: Vec<&str> = a.iter().map(String::as_str).collect();
             match a.as_slice() {
-                ["readlink", "-e", _] => ok(&format!("{}\n", profile.borrow())),
+                ["readlink", _] => ok(&format!("{}\n", profile.borrow())),
                 ["cat", p] if p.starts_with(V1) => {
                     ok(&meta(&["jacquard-app-hello-old.service"], "svc:old"))
                 }
@@ -522,11 +528,11 @@ mod tests {
                     ],
                     "svc:hello",
                 )),
-                ["nix-env", _, _, "--set", p] => {
+                [n, _, _, "--set", p] if n.ends_with("/nix-env") => {
                     *profile.borrow_mut() = (*p).to_owned();
                     ok("")
                 }
-                ["nix-env", _, _, "--rollback"] => {
+                [n, _, _, "--rollback"] if n.ends_with("/nix-env") => {
                     *profile.borrow_mut() = V1.to_owned();
                     ok("")
                 }
@@ -550,9 +556,10 @@ mod tests {
         assert_eq!(
             fake.lines(),
             [
-                format!("readlink -e {p}"),
+                format!("readlink {p}"),
                 format!("cat {V2}/meta.json"),
                 format!("cat {V1}/meta.json"),
+                "test -x /run/current-system/sw/bin/nix-env".into(),
                 "rm -rf /run/jacquard/secrets/hello".into(),
                 "install -d -m 0700 /run/jacquard/secrets/hello".into(),
                 format!(
@@ -560,7 +567,7 @@ mod tests {
                 ),
                 "chmod 0400 /run/jacquard/secrets/hello/greeting".into(),
                 "mkdir -p /nix/var/nix/profiles/jacquard/apps".into(),
-                format!("nix-env -p {p} --set {V2}"),
+                format!("/run/current-system/sw/bin/nix-env -p {p} --set {V2}"),
                 "systemctl stop jacquard-app-hello-old.service".into(),
                 "systemctl restart jacquard-apphost.service".into(),
                 "systemctl daemon-reload".into(),
@@ -575,8 +582,11 @@ mod tests {
 
     #[test]
     fn first_activation_has_nothing_to_stop() {
+        // No profile yet: readlink and `test -e` exit 1, with ssh's warning
+        // on stderr as over a real connection (app-deploy's first deploy).
         let fake = Fake::new(|a| match a[0].as_str() {
-            "readlink" => exit(1, ""),
+            "readlink" => exit(1, SSH_WARNING),
+            "test" if a[1] == "-e" => exit(1, SSH_WARNING),
             "cat" => ok(&meta(&["jacquard-app-hello-web.service"], "svc:hello")),
             _ => ok(""),
         });
@@ -584,6 +594,13 @@ mod tests {
             .activate(&unit(), &StorePath::new(V2).unwrap())
             .unwrap();
         let lines = fake.lines();
+        assert_eq!(
+            lines[..2],
+            [format!("readlink {P}"), format!("test -e {P}")]
+        );
+        assert!(lines.contains(&format!(
+            "/run/current-system/sw/bin/nix-env -p {P} --set {V2}"
+        )));
         assert!(!lines.iter().any(|l| l.contains("systemctl stop")));
         assert!(!lines.iter().any(|l| l.ends_with(" off")));
         assert_eq!(lines.iter().filter(|l| l.starts_with("cat ")).count(), 1);
@@ -596,11 +613,9 @@ mod tests {
             .rollback(&unit(), &StorePath::new(V1).unwrap())
             .unwrap();
         let lines = fake.lines();
-        assert!(
-            lines.contains(
-                &"nix-env -p /nix/var/nix/profiles/jacquard/apps/hello --rollback".into()
-            )
-        );
+        assert!(lines.contains(&format!(
+            "/run/current-system/sw/bin/nix-env -p {P} --rollback"
+        )));
         // The previous generation was V1: no new generation is made.
         assert!(!lines.iter().any(|l| l.contains("--set")));
         assert!(lines.contains(&format!(
@@ -622,7 +637,7 @@ mod tests {
             .rollback(&unit(), &StorePath::new(V2).unwrap())
             .unwrap();
         assert!(fake.lines().contains(&format!(
-            "nix-env -p /nix/var/nix/profiles/jacquard/apps/hello --set {V2}"
+            "/run/current-system/sw/bin/nix-env -p {P} --set {V2}"
         )));
     }
 
@@ -671,7 +686,7 @@ mod tests {
         };
         let generations = |n: usize| {
             Fake::new(move |a| match a[0].as_str() {
-                "nix-env" => ok(&"   1   2026-10-23 10:00:00\n".repeat(n)),
+                n_ if n_.ends_with("/nix-env") => ok(&"   1   2026-10-23 10:00:00\n".repeat(n)),
                 _ => ok(""),
             })
         };
@@ -683,10 +698,9 @@ mod tests {
             a.grace("hello", &with(Some(120), Some(3600))).unwrap(),
             secs(3600)
         );
-        assert!(
-            fake.lines()[0].ends_with("--list-generations"),
-            "{:?}",
-            fake.lines()
+        assert_eq!(
+            fake.lines()[1],
+            format!("/run/current-system/sw/bin/nix-env -p {P} --list-generations")
         );
         // Later starts get the ordinary grace.
         let fake = generations(3);
@@ -717,6 +731,7 @@ mod tests {
     fn failed_decrypt_stops_before_touching_the_profile() {
         let fake = Fake::new(|a| match a[0].as_str() {
             "readlink" => exit(1, ""),
+            "test" if a[1] == "-e" => exit(1, ""),
             "cat" => ok(&meta(&["u.service"], "svc:hello")),
             p if p == AGE => exit(1, "age: no identity matched any of the recipients"),
             _ => ok(""),
@@ -725,7 +740,7 @@ mod tests {
             .activate(&unit(), &StorePath::new(V2).unwrap())
             .unwrap_err();
         assert!(err.to_string().contains("no identity matched"), "{err}");
-        assert!(!fake.lines().iter().any(|l| l.starts_with("nix-env")));
+        assert!(!fake.lines().iter().any(|l| l.contains("nix-env -p")));
     }
 
     #[test]

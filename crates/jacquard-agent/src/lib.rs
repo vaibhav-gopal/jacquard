@@ -381,7 +381,7 @@ fn apply_unit(
         let reach = Reachable { client };
         let outcome = guarded_activate(activator.as_ref(), &reach, unit, &path, &opts)
             .map_err(|e| err(&e))?;
-        guarded_result(activator.as_ref(), unit, outcome, rollback, window)
+        guarded_result(activator.as_ref(), unit, outcome, window)
     } else {
         let mut r = unguarded(activator.as_ref(), unit, &path, rollback).map_err(|e| err(&e))?;
         // A new agent generation takes over once this process exits.
@@ -436,22 +436,38 @@ fn guarded_result(
     activator: &dyn Activator,
     unit: &jacquard_plan::Unit,
     outcome: Outcome,
-    rollback: bool,
     window: Duration,
 ) -> UnitResult {
     match outcome {
-        Outcome::Activated {
+        Outcome::Activated { report, .. } => UnitResult {
+            outcome: UnitOutcome::Activated,
+            detail: String::new(),
+            log: report.log,
+            switched: true,
+        },
+        // Rolled back (by policy) with the guard still armed.
+        Outcome::Unhealthy {
             previous,
             report,
-            health,
-        } => after_health(
-            activator,
-            unit,
-            health,
-            Some(&previous),
-            rollback,
-            report.log,
-        ),
+            why,
+            rolled_back,
+        } => {
+            if rolled_back {
+                UnitResult {
+                    outcome: UnitOutcome::RolledBack,
+                    detail: format!("unhealthy ({why}); rolled back to {previous}"),
+                    log: report.log,
+                    switched: false,
+                }
+            } else {
+                UnitResult {
+                    outcome: UnitOutcome::Failed,
+                    detail: format!("unhealthy: {why}"),
+                    log: report.log,
+                    switched: true,
+                }
+            }
+        }
         Outcome::Failed {
             previous,
             error,

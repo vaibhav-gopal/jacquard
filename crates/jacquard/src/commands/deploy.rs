@@ -21,8 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, HEALTH_SETTLE, Outcome};
 use jacquard_activate::{
-    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, Nixos, Ssh, StorePath,
-    activator_for,
+    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, NIX_ENVS, Nixos, Ssh,
+    StorePath, activator_for,
 };
 use jacquard_nix::{Deployments, MachineSource, Nix};
 use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Runtime, Unit, UnitSpec};
@@ -381,23 +381,10 @@ fn deploy(
         opts.name,
         window.as_secs()
     ));
+    // §13.6 step 5: an unhealthy generation is rolled back like a failed
+    // one, by guarded_activate, with the guard still armed.
     let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
-    let mut ok = summarize(&outcome, &mut lines);
-    // §13.6 step 5: an unhealthy generation is rolled back like a failed one.
-    if let Outcome::Activated {
-        previous,
-        health: Health::Unhealthy(_),
-        ..
-    } = &outcome
-    {
-        ok = false;
-        lines.push(rollback_unhealthy(
-            activator.as_ref(),
-            &job.unit,
-            previous,
-            policy,
-        )?);
-    }
+    let ok = summarize(&outcome, &mut lines);
     Ok((ok, lines))
 }
 
@@ -493,21 +480,33 @@ fn show(p: Option<&StorePath>) -> String {
 
 fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
     match outcome {
-        Outcome::Activated {
-            previous,
-            report,
-            health,
-        } => {
+        Outcome::Activated { previous, report } => {
             lines.push(format!("previous  {previous}"));
             lines.push(format!(
                 "result    activated in {:.1}s; reconnected, guard disarmed",
                 report.elapsed.as_secs_f64()
             ));
-            lines.push(match health {
-                Health::Healthy => "health    running".into(),
-                Health::Unhealthy(why) => format!("health    FAILED: {why}"),
+            lines.push("health    running".into());
+            true
+        }
+        Outcome::Unhealthy {
+            previous,
+            report,
+            why,
+            rolled_back,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!(
+                "result    activated in {:.1}s; reconnected",
+                report.elapsed.as_secs_f64()
+            ));
+            lines.push(format!("health    FAILED: {why}"));
+            lines.push(if *rolled_back {
+                format!("rollback  ROLLED BACK to {previous} (unhealthy)")
+            } else {
+                "rollback  none (policy rollback = never)".into()
             });
-            *health == Health::Healthy
+            false
         }
         Outcome::Failed {
             previous,
@@ -568,14 +567,17 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
             .replace(OUT, "$out")
     );
     let mut remote: Vec<Vec<String>> = Vec::new();
+    // The target's nix-env is the first of NIX_ENVS it has; a dry run
+    // doesn't connect, so it shows the first.
+    let nix_env = NIX_ENVS[0];
     let steps = match &job.unit.spec {
-        UnitSpec::Nixos { .. } => Nixos::activate_commands(&path),
-        UnitSpec::Darwin {} => Darwin::activate_commands(&path),
-        UnitSpec::Agent {} => AgentUnit::activate_commands(&path, job.darwin, true),
+        UnitSpec::Nixos { .. } => Nixos::activate_commands(nix_env, &path),
+        UnitSpec::Darwin {} => Darwin::activate_commands(nix_env, &path),
+        UnitSpec::Agent {} => AgentUnit::activate_commands(nix_env, &path, job.darwin, true),
         // The full sequence depends on both generations' meta.json; show
         // the profile step (App::activate_commands has the rest).
         UnitSpec::App { .. } => vec![vec![
-            "nix-env".into(),
+            nix_env.into(),
             "-p".into(),
             App::profile(App::name(&job.unit)?),
             "--set".into(),

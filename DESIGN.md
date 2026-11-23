@@ -895,8 +895,11 @@ As built (M2):
   of the agent tags (`--agent-tag`, module option `agentTags`, default
   `tag:jacquard`); others are denied and audited.
   `jacquard_tailscale::LocalApi::status` reads `/localapi/v0/status`.
-- **Health** is checked 5 s after reconnecting (`HEALTH_SETTLE`), so units
-  that fail just after a switch are caught.
+- **Health** is checked 5 s after the new generation is confirmed active
+  (`HEALTH_SETTLE`, never into the last 15 s of the guard window), with the
+  guard still armed, so units that fail just after a switch are caught. Only
+  a healthy generation disarms the guard; an unhealthy one is rolled back
+  while the guard is armed, then disarmed.
 - **Drift**: `jacquard drift [machines] --controller URL [--local]`
   compares the newest release (`status.latest`) with what each unit's
   activator reports active (over SSH, or locally), and checks that a
@@ -932,9 +935,11 @@ As built (M1):
   generation (nothing to roll back to) and `agent` units activate
   unguarded. Agents guard `system` units only (home-manager runs as its
   user).
-- Push mode verifies health (`systemctl is-system-running`) and rolls an
-  unhealthy unit back to its previous generation (policy
-  `rollback = on-failure`), as the agent does.
+- Push mode verifies health (`systemctl is-system-running`) a settle
+  (`HEALTH_SETTLE`, 5 s) after the new generation is confirmed active, with
+  the guard still armed, and disarms only a healthy generation. An
+  unhealthy unit is rolled back to its previous generation with the guard
+  armed (policy `rollback = on-failure`), then disarmed, as the agent does.
 - `--store-path` deploys a prebuilt system closure instead of evaluating.
 - The closure is copied with `nix copy --no-check-sigs` (as deploy-rs
   does): the operator built it and connects as root, whom the target's
