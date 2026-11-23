@@ -391,8 +391,8 @@ fn deploy(
     ));
     // §13.6 step 5: an unhealthy generation is rolled back like a failed
     // one, by guarded_activate, with the guard still armed.
-    let outcome = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
-    let ok = summarize(&outcome, &mut lines);
+    let guarded = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
+    let ok = summarize(&guarded, &mut lines);
     Ok((ok, lines))
 }
 
@@ -492,7 +492,26 @@ fn show(p: Option<&StorePath>) -> String {
 const LEFT_IN_PLACE: &str = "rollback  none (policy rollback = never); the unit's profile may still point \
      at the new generation, which the next boot or activation would use";
 
-fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
+/// What a guard reverting home-manager after a dropped connection means.
+const UNCONFIRMED: &str = "the connection dropped during an activation nothing on the target can \
+     confirm finished (home-manager), so the guard reverted it even if it succeeded; deploy again \
+     over a steady connection";
+
+/// The summary lines for a guarded activation, then one line per guard it
+/// left on the target. Returns whether the new generation is active.
+fn summarize(guarded: &guard::Guarded, lines: &mut Vec<String>) -> bool {
+    let ok = summarize_outcome(&guarded.outcome, lines);
+    let previous = guarded.outcome.previous();
+    lines.extend(
+        guarded
+            .left
+            .iter()
+            .map(|g| format!("left      {}", g.left_line(previous))),
+    );
+    ok
+}
+
+fn summarize_outcome(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
     match outcome {
         Outcome::Activated { previous, report } => {
             lines.push(format!("previous  {previous}"));
@@ -536,11 +555,31 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             });
             false
         }
-        Outcome::RolledBackByGuard { previous, current } => {
+        Outcome::RolledBackByGuard {
+            previous,
+            unconfirmed,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(if *unconfirmed {
+                format!("result    ROLLED BACK by the guard to {previous}: {UNCONFIRMED}")
+            } else {
+                format!(
+                    "result    ROLLED BACK by the guard to {previous}; the switch outlasted the \
+                     guard window, or the guard fired before it could be stopped"
+                )
+            });
+            false
+        }
+        Outcome::NotRestored {
+            previous,
+            current,
+            guard,
+        } => {
             lines.push(format!("previous  {previous}"));
             lines.push(format!(
-                "result    ROLLED BACK by the guard (active now: {}); the switch outlasted the \
-                 guard window, or its end couldn't be confirmed after a dropped connection",
+                "result    NOT RESTORED: the guard {guard} fired or is gone, but {previous} isn't \
+                 active (active now: {}): its rollback failed or still runs, or the guard was lost \
+                 (a systemd --user timer goes with the user's manager); nothing will restore it",
                 show(current.as_ref())
             ));
             false
@@ -552,15 +591,10 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             ));
             false
         }
-        Outcome::Interrupted {
-            previous,
-            error,
-            guard,
-        } => {
+        Outcome::Interrupted { previous, error } => {
             lines.push(format!("previous  {previous}"));
-            lines.push(format!("result    ERROR with the guard armed: {error}"));
             lines.push(format!(
-                "rollback  the guard {guard} stays armed and rolls back to {previous} when its window ends"
+                "result    ERROR with a guard on the target: {error}"
             ));
             false
         }
@@ -785,7 +819,7 @@ mod tests {
 
     fn outcome_lines(outcome: &Outcome) -> (bool, Vec<String>) {
         let mut lines = Vec::new();
-        let ok = summarize(outcome, &mut lines);
+        let ok = summarize_outcome(outcome, &mut lines);
         (ok, lines)
     }
 
@@ -824,20 +858,97 @@ mod tests {
         assert!(LEFT_IN_PLACE.contains("may still point at the new generation"));
     }
 
+    /// A guard armed on a target that answers every command.
+    fn armed(name: &str) -> Guard {
+        #[derive(Debug)]
+        struct Yes;
+        impl jacquard_activate::Executor for Yes {
+            fn run(
+                &self,
+                _: &[String],
+                _: Duration,
+            ) -> std::result::Result<jacquard_activate::ExecOutput, jacquard_activate::ExecError>
+            {
+                Ok(jacquard_activate::ExecOutput {
+                    code: Some(0),
+                    ..Default::default()
+                })
+            }
+            fn target(&self) -> String {
+                "box".into()
+            }
+        }
+        let unit: Unit = serde_json::from_str(r#"{"id":"system","kind":"nixos"}"#).unwrap();
+        Guard::arm(
+            &Yes,
+            GuardKind::Systemd,
+            &unit,
+            name,
+            &StorePath::new("/nix/store/old").unwrap(),
+            Duration::from_secs(90),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn summarize_says_an_armed_guard_rolls_back_after_an_error() {
-        let (ok, lines) = outcome_lines(&Outcome::Interrupted {
-            previous: StorePath::new("/nix/store/old").unwrap(),
-            error: "`readlink /run/current-system` on root@box failed (exit 127)".into(),
+    fn summarize_names_every_guard_left_after_an_error() {
+        let guarded = guard::Guarded {
+            outcome: Outcome::Interrupted {
+                previous: StorePath::new("/nix/store/old").unwrap(),
+                error: "`readlink /run/current-system` on root@box failed (exit 127)".into(),
+            },
+            left: vec![armed("jacquard-guard-7"), armed("jacquard-guard-7-undo")],
+        };
+        let mut lines = Vec::new();
+        assert!(!summarize(&guarded, &mut lines));
+        assert_eq!(
+            lines[1],
+            "result    ERROR with a guard on the target: `readlink /run/current-system` on root@box failed (exit 127)"
+        );
+        for (line, name) in lines[2..]
+            .iter()
+            .zip(["jacquard-guard-7", "jacquard-guard-7-undo"])
+        {
+            assert!(
+                line.starts_with(&format!(
+                    "left      the guard {name} stays armed and restores /nix/store/old when its window ends"
+                )),
+                "{line}"
+            );
+        }
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn summarize_says_home_manager_is_reverted_after_a_dropped_connection() {
+        let previous = StorePath::new("/nix/store/old").unwrap();
+        let (ok, lines) = outcome_lines(&Outcome::RolledBackByGuard {
+            previous: previous.clone(),
+            unconfirmed: true,
+        });
+        assert!(!ok);
+        assert!(
+            lines[1].contains("reverted it even if it succeeded"),
+            "{}",
+            lines[1]
+        );
+        let (_, lines) = outcome_lines(&Outcome::RolledBackByGuard {
+            previous: previous.clone(),
+            unconfirmed: false,
+        });
+        assert!(!lines[1].contains("even if it succeeded"), "{}", lines[1]);
+        // A guard gone with the previous generation not active is never
+        // reported as a rollback.
+        let (ok, lines) = outcome_lines(&Outcome::NotRestored {
+            previous,
+            current: Some(StorePath::new("/nix/store/new").unwrap()),
             guard: "jacquard-guard-7".into(),
         });
         assert!(!ok);
-        assert_eq!(
-            lines[1..],
-            [
-                "result    ERROR with the guard armed: `readlink /run/current-system` on root@box failed (exit 127)",
-                "rollback  the guard jacquard-guard-7 stays armed and rolls back to /nix/store/old when its window ends",
-            ]
+        assert!(
+            lines[1].starts_with("result    NOT RESTORED") && !lines[1].contains("ROLLED BACK"),
+            "{}",
+            lines[1]
         );
     }
 
