@@ -2,21 +2,14 @@
 # `jacquard dev` runs. The binary only picks free ports and directories
 # and spawns what this returns; all wiring is resolved here.
 #
-# `container = true` (`jacquard dev --container`, Linux): each process runs
-# in its container image (container.nix) under the `podman` on PATH, with
-# its ports published on 127.0.0.1 and the dev state and secrets mounted.
-#
 # tend: Jacquard / Nix library / Renderers / dev
 {
   lib,
   manifest,
   common,
-  container,
 }:
 let
   inherit (lib) attrNames filterAttrs mapAttrs;
-  # `render`'s `container` flag shadows the module.
-  containerLib = container;
 
   needsOf = type: m: attrNames (filterAttrs (_: n: n.type == type) (m.needs or { }));
 in
@@ -40,10 +33,8 @@ in
       secretsDir,
       # need → URL (`--with need=url`)
       bindings ? { },
-      container ? false,
     }:
     let
-      containers = container;
       m = manifest.assertValid app appManifest;
       port = pe: ports.${pe} or (throw "jacquard dev: no port for endpoint `${pe}`");
       routePort =
@@ -55,11 +46,10 @@ in
       ctx = {
         inherit app stateDir port;
         machine = "dev";
-        host = if containers then "0.0.0.0" else "127.0.0.1";
-        secretPath = n: "${if containers then containerLib.secretsDir else secretsDir}/${n}";
+        host = "127.0.0.1";
+        secretPath = n: "${secretsDir}/${n}";
         needUrl =
           n: bindings.${n} or (throw "jacquard dev: `${n}` is another app; pass --with ${n}=<url>");
-        postgres = n: throw "jacquard dev: postgres needs (`${n}`) aren't supported by `jacquard dev` yet";
         routeUrl = r: "http://127.0.0.1:${toString (routePort r)}";
         routePrefix = _: "";
       };
@@ -80,51 +70,14 @@ in
             inherit (p) secretEnv;
             inherit secretsDir;
           });
-          name = "jacquard-dev-${app}-${pn}";
-          img = containerLib.image {
-            inherit pkgs app name;
-            engine = "podman";
-            enginePath = "podman";
-            procName = pn;
-            proc = p;
-            inherit stateDir;
-          };
         in
-        if containers then
-          {
-            name = pn;
-            argv = containerLib.runArgs {
-              enginePath = "podman";
-              inherit name img stateDir;
-              network = null;
-              ports = map (e: port "${pn}.${e}") (attrNames (m.processes.${pn}.listen or { }));
-              credentials = secretsDir;
-            };
-            env = { };
-            inherit (p) schedule;
-            load = [ "${img.loader}" ];
-            cleanup = [
-              "podman"
-              "rm"
-              "--force"
-              name
-            ];
-            build = map (d: d.drvPath) img.drvs;
-          }
-        else
-          {
-            name = pn;
-            argv = map toString wrap ++ p.argv;
-            inherit (p) env schedule;
-            load = null;
-            cleanup = null;
-            # What to realise before starting.
-            build =
-              if p.pkg == null then
-                throw "jacquard dev: process `${pn}` is an image; run it with --container"
-              else
-                [ p.pkg.drvPath ] ++ map (w: w.drvPath) wrap;
-          };
+        {
+          name = pn;
+          argv = map toString wrap ++ p.argv;
+          inherit (p) env schedule;
+          # What to realise before starting.
+          build = [ p.pkg.drvPath ] ++ map (w: w.drvPath) wrap;
+        };
     in
     {
       processes = map process (manifest.startOrder m);

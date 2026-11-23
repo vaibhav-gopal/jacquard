@@ -54,10 +54,6 @@ let
     "weekly"
     "monthly"
   ];
-  devices = [
-    "gpu"
-    "kvm"
-  ];
   platformNames = [
     "linux"
     "darwin"
@@ -78,37 +74,15 @@ let
   parse = s: builtins.split placeholderRe s;
   placeholdersIn = s: map head (filter isList (parse s));
 
-  # A compose app (DESIGN.md §5.2) is seen as one process named `compose`
-  # whose endpoints are its `listen` entries, so endpoints, routes
-  # ("compose.<e>"), the port lock and placeholders work unchanged.
-  composeProc = "compose";
-  procsOf =
-    m:
-    if m ? compose then
-      let
-        c = if isAttrs m.compose then m.compose else { };
-        listen = if isAttrs (c.listen or { }) then c.listen or { } else { };
-      in
-      {
-        ${composeProc} = {
-          env = c.env or { };
-          listen = builtins.mapAttrs (_: l: { protocol = if isAttrs l then l.protocol or null else null; }) listen;
-          health = c.health or null;
-        };
-      }
-    else if isAttrs (m.processes or null) then
-      m.processes
-    else
-      { };
+  procsOf = m: if isAttrs (m.processes or null) then m.processes else { };
 
   # Every placeholder a process may use, mapped to its value in `ctx`.
   # `ctx` = { app; machine; host; stateDir; port = "<proc>.<endpoint>" → int;
   #           secretPath = need → path; needUrl = need → url;
-  #           postgres = need → { host; port; database; user; };
   #           routeUrl = route → url; routePrefix = route → prefix; }
   # `{needs.<n>.value}` maps to { secret = n; }: a marker the renderer turns
   # into a wrapper that reads the file at process start. A value may also be
-  # a list of strings and markers (`{needs.<db>.url}` embeds the password).
+  # a list of strings and markers.
   table =
     {
       manifest,
@@ -138,24 +112,6 @@ let
           }
         else if (v.type or null) == "app" then
           { "needs.${n}.url" = ctx.needUrl n; }
-        else if (v.type or null) == "postgres" then
-          let
-            pg = ctx.postgres n;
-            port = toString pg.port;
-          in
-          {
-            # The password is generated (alphanumeric), so it needs no escaping.
-            "needs.${n}.url" = [
-              "postgresql://${pg.user}:"
-              { secret = n; }
-              "@${pg.host}:${port}/${pg.database}"
-            ];
-            "needs.${n}.host" = pg.host;
-            "needs.${n}.port" = port;
-            "needs.${n}.database" = pg.database;
-            "needs.${n}.user" = pg.user;
-            "needs.${n}.passwordFile" = ctx.secretPath n;
-          }
         else
           { };
     in
@@ -201,7 +157,7 @@ let
     if all isString parts then
       concatStrings parts
     else
-      throw "jacquard: secret values ({needs.<n>.value}, a Postgres {needs.<n>.url}) are only allowed in env (in ${builtins.toJSON s})";
+      throw "jacquard: secret values ({needs.<n>.value}) are only allowed in env (in ${builtins.toJSON s})";
 
   # Every string of a process that may hold placeholders, with where it is.
   processStrings =
@@ -231,12 +187,6 @@ let
     port = _: 0;
     secretPath = _: "";
     needUrl = _: "";
-    postgres = _: {
-      host = "";
-      port = 0;
-      database = "";
-      user = "";
-    };
     routeUrl = _: "";
     routePrefix = _: "";
   };
@@ -258,15 +208,13 @@ let
             [ "${where}: unknown placeholder {${ph}} (available: ${showList (map (k: "{${k}}") known)})" ]
           else if !env && secretful tbl.${ph} then
             [
-              "${where}: {${ph}} holds a secret, so it is only allowed in env; use {${
-                if lib.hasSuffix ".value" ph then lib.removeSuffix ".value" ph + ".path" else lib.removeSuffix ".url" ph + ".passwordFile"
-              }} in commands"
+              "${where}: {${ph}} holds a secret, so it is only allowed in env; use {${lib.removeSuffix ".value" ph}.path} in commands"
             ]
           else
             [ ]
         ) (placeholdersIn s);
     in
-    concatMap check (processStrings (if manifest ? compose then "compose" else "processes.${pn}") p);
+    concatMap check (processStrings "processes.${pn}" p);
 
   healthErrors =
     path: listen: h:
@@ -325,47 +273,6 @@ let
         ) env
       );
 
-  # `compose = { file; env; listen.<e> = { service; port; protocol; }; health; }`.
-  composeErrors =
-    c:
-    let
-      listen = if isAttrs (c.listen or { }) then c.listen or { } else { };
-      health = c.health or null;
-    in
-    if !(isAttrs c) then
-      [ "compose: expected { file; env; listen; }" ]
-    else
-      unknownKeys "compose" [ "file" "env" "listen" "health" ] c
-      ++ optional (
-        !(isString (c.file or null) && !lib.hasPrefix "/" c.file && !lib.hasInfix ".." c.file)
-      ) "compose.file: expected a path relative to the project flake"
-      ++ envErrors "compose.env" (c.env or { })
-      ++ optional (!(isAttrs (c.listen or { }))) "compose.listen: expected an attribute set of endpoints"
-      ++ concatLists (
-        mapAttrsToList (
-          e: v:
-          let
-            ep = "compose.listen.${e}";
-          in
-          optional (!validName e) "${ep}: invalid endpoint name"
-          ++ (
-            if !(isAttrs v) then
-              [ "${ep}: expected { service; port; protocol; }" ]
-            else
-              unknownKeys ep [ "service" "port" "protocol" ] v
-              ++ optional (!(isString (v.service or null))) "${ep}.service: expected the compose service's name"
-              ++ optional (
-                !(builtins.isInt (v.port or null) && v.port > 0 && v.port < 65536)
-              ) "${ep}.port: expected the container-internal port"
-              ++ optional (!(elem (v.protocol or null) protocols)) "${ep}.protocol: expected ${showList protocols}"
-          )
-        ) listen
-      )
-      ++ optional (
-        isAttrs health && health ? command
-      ) "compose.health: expected { http; endpoint; } or { tcp; } (no command probes for compose)"
-      ++ healthErrors "compose.health" listen health;
-
   processErrors =
     names: pn: p:
     let
@@ -379,7 +286,6 @@ let
       optional (!validName pn) "${path}: invalid process name (expected [a-z][a-z0-9-]*)"
       ++ unknownKeys path [
         "package"
-        "image"
         "command"
         "env"
         "listen"
@@ -387,26 +293,7 @@ let
         "schedule"
         "after"
       ] p
-      ++ (
-        if p ? package && p ? image then
-          [ "${path}: set either package or image, not both" ]
-        else if p ? package then
-          optional (!isString p.package) "${path}.package: expected a package name"
-        else if p ? image then
-          if
-            !(
-              isAttrs p.image
-              && isString (p.image.ref or null)
-              && lib.hasPrefix "sha256:" (p.image.digest or "")
-              && isString (p.image.hash or "")
-            )
-          then
-            [ "${path}.image: expected { ref; digest = \"sha256:…\"; hash = \"sha256-…\"; } (hash: the Nix hash of the pulled image)" ]
-          else
-            unknownKeys "${path}.image" [ "ref" "digest" "hash" ] p.image
-        else
-          [ "${path}: set package (a name in the project's packages) or image" ]
-      )
+      ++ optional (!isString (p.package or null)) "${path}.package: expected a package name (one of the project's packages)"
       ++ optional (
         p ? command && !(isStrList p.command && p.command != [ ])
       ) "${path}.command: expected a non-empty list of strings"
@@ -462,17 +349,14 @@ let
     else
       optional (!validName n) "${path}: invalid need name"
       ++ (
-        if type == "postgres" || type == "secret" then
+        if type == "secret" then
           unknownKeys path [ "type" ] v
         else if type == "app" then
           unknownKeys path [ "type" "app" "endpoint" ] v
           ++ optional (!validName (v.app or null)) "${path}.app: expected the other app's name"
           ++ optional (!validName (v.endpoint or null)) "${path}.endpoint: expected one of the other app's routes"
-        else if type == "device" then
-          unknownKeys path [ "type" "device" ] v
-          ++ optional (!(elem (v.device or null) devices)) "${path}.device: expected ${showList devices}"
         else
-          [ "${path}.type: expected secret, app, device or postgres" ]
+          [ "${path}.type: expected secret or app (an app sets up its own database)" ]
       );
 
   routeErrors =
@@ -528,7 +412,6 @@ let
   validate =
     name: m:
     let
-      isCompose = isAttrs m && m ? compose;
       processes = if isAttrs m then procsOf m else { };
       procNames = attrNames processes;
       needs = if isAttrs (m.needs or { }) then m.needs or { } else { };
@@ -549,21 +432,14 @@ let
           "state"
           "routes"
           "platforms"
-          "compose"
         ] m
         ++ paramErrors (m.params or { })
         ++ optional ((m.schema or null) != schemaVersion) "schema: expected ${toString schemaVersion}"
         ++ optional (m ? description && !isString m.description) "description: expected a string"
-        ++ (
-          if isCompose then
-            optional (m ? processes) "processes: a compose app has no processes (compose replaces them)"
-            ++ composeErrors m.compose
-          else
-            optional (
-              !(isAttrs (m.processes or null)) || processes == { }
-            ) "processes: expected at least one process"
-            ++ concatLists (mapAttrsToList (processErrors procNames) processes)
-        )
+        ++ optional (
+          !(isAttrs (m.processes or null)) || processes == { }
+        ) "processes: expected at least one process"
+        ++ concatLists (mapAttrsToList (processErrors procNames) processes)
         ++ (
           let
             sorted = lib.toposort (a: b: elem a (processes.${b}.after or [ ])) procNames;
@@ -590,15 +466,11 @@ let
     else
       concatLists (mapAttrsToList (placeholderErrors m) processes);
 
-  # Processes in `after` order (dependencies first); [ ] for compose apps.
+  # Processes in `after` order (dependencies first).
   startOrder =
-    m:
-    if m ? compose then
-      [ ]
-    else
-      (lib.toposort (a: b: elem a (m.processes.${b}.after or [ ])) (attrNames m.processes)).result;
+    m: (lib.toposort (a: b: elem a (m.processes.${b}.after or [ ])) (attrNames m.processes)).result;
 
-  # Every endpoint, as "<process>.<endpoint>" ("compose.<e>" for compose apps).
+  # Every endpoint, as "<process>.<endpoint>".
   endpoints =
     m:
     concatLists (
@@ -617,7 +489,6 @@ in
     startOrder
     endpoints
     procsOf
-    composeProc
     validName
     ;
 

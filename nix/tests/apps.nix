@@ -1,14 +1,75 @@
 # Pure evaluation tests for the app manifest (schema, validation,
-# placeholders) and port allocation.
+# placeholders), port allocation and the systemd and dev renderers.
 #
 # tend: Jacquard / Testing
 { pkgs, jacquardLib }:
 let
   inherit (pkgs) lib;
+  system = pkgs.stdenv.hostPlatform.system;
   fails = x: !(builtins.tryEval (builtins.deepSeq x x)).success;
   anyInfix = needle: lib.any (lib.hasInfix needle);
 
+  # Every system maps to the host's pkgs: evaluation only, never built.
+  fakeNixpkgs = {
+    inherit lib;
+    legacyPackages = lib.genAttrs [
+      "x86_64-linux"
+      "aarch64-linux"
+      "x86_64-darwin"
+      "aarch64-darwin"
+    ] (_: pkgs);
+  };
+
   helloManifest = import ../../examples/hello-app/jacquard.nix;
+  helloFlake = (import ../../examples/hello-app/flake.nix).outputs { nixpkgs = fakeNixpkgs; };
+  helloPackages = helloFlake.packages.${system};
+
+  # The example app rendered for systemd on a machine `box`.
+  renderHello =
+    {
+      appManifest ? helloManifest,
+    }:
+    let
+      ports = jacquardLib.allocatePorts {
+        endpoints = jacquardLib.appEndpoints { hello = appManifest; };
+      };
+    in
+    jacquardLib.renderers.systemd.render {
+      inherit pkgs;
+      inst = {
+        app = "hello";
+        machine = "box";
+        manifest = appManifest;
+        packages = helloPackages;
+        ctx = {
+          app = "hello";
+          machine = "box";
+          port = pe: ports."hello.${pe}";
+          needUrl = n: throw "no app need `${n}`";
+          routeUrl = _: "https://hello.example";
+          routePrefix = _: "";
+        };
+        secrets = lib.optional (appManifest.needs ? greeting) {
+          name = "greeting";
+          path = "/run/secrets/hello-greeting";
+        };
+        routes.web = "https://hello.example";
+      };
+    };
+  hello = renderHello { };
+  helloService = hello.units."jacquard-app-hello-web.service";
+  hasLine = line: text: lib.elem line (lib.splitString "\n" text);
+  lineOf = prefix: text: lib.findFirst (lib.hasPrefix prefix) "" (lib.splitString "\n" text);
+
+  helloDev = jacquardLib.renderDev {
+    inherit pkgs;
+    app = "hello";
+    appManifest = helloManifest;
+    packages = helloPackages;
+    ports."web.http" = 5000;
+    stateDir = "/tmp/state";
+    secretsDir = "/tmp/secrets";
+  };
 
   # Manifest schema errors.
   errorsOf = jacquardLib.validateManifest "t";
@@ -209,6 +270,193 @@ let
     appEndpoints = {
       expr = jacquardLib.appEndpoints { hello = helloManifest; };
       expected = [ "hello.web.http" ];
+    };
+
+    # What the remodel took out of the schema is refused, not ignored.
+    noCompose = {
+      expr = rejects "manifest.compose: unknown field" (base // { compose.file = "compose.yml"; });
+      expected = true;
+    };
+    noImages = {
+      expr = rejects "processes.p.image: unknown field" (edit {
+        processes.p.image = {
+          ref = "docker.io/x";
+          digest = "sha256:0";
+        };
+      });
+      expected = true;
+    };
+    aPackageIsRequired = {
+      expr = rejects "processes.q.package: expected a package name" (edit { processes.q = { }; });
+      expected = true;
+    };
+    noPostgres = {
+      expr = rejects "needs.db.type: expected secret or app" (edit { needs.db.type = "postgres"; });
+      expected = true;
+    };
+    noDevices = {
+      expr = rejects "needs.gpu.type: expected secret or app" (edit {
+        needs.gpu = {
+          type = "device";
+          device = "gpu";
+        };
+      });
+      expected = true;
+    };
+
+    # systemd: one hardened service per process.
+    systemdUnits = {
+      expr = builtins.attrNames hello.units;
+      expected = [ "jacquard-app-hello-web.service" ];
+    };
+    systemdHardened = {
+      expr = map (l: hasLine l helloService) [
+        "DynamicUser=yes"
+        "User=jacquard-hello"
+        "StateDirectory=jacquard/hello"
+        "ProtectSystem=strict"
+        "PrivateDevices=yes"
+        "SocketBindAllow=tcp:41000"
+        "SocketBindDeny=any"
+        "Restart=on-failure"
+      ];
+      expected = lib.genList (_: true) 8;
+    };
+    # A secret is read where the machine keeps it, through LoadCredential,
+    # and the app sees the credential's path.
+    systemdSecret = {
+      expr = {
+        load = hasLine "LoadCredential=greeting:/run/secrets/hello-greeting" helloService;
+        env = hasLine ''Environment="HELLO_GREETING_FILE=/run/credentials/jacquard-app-hello-web.service/greeting"'' helloService;
+      };
+      expected = {
+        load = true;
+        env = true;
+      };
+    };
+    systemdPlaceholders = {
+      expr = {
+        name = hasLine ''Environment="HELLO_NAME=hello@box"'' helloService;
+        url = hasLine ''Environment="HELLO_URL=https://hello.example"'' helloService;
+        listen = lib.hasInfix ''"--listen" "127.0.0.1:41000"'' (lineOf "ExecStart=" helloService);
+        exe = lib.hasInfix "/bin/hello-server" (lineOf "ExecStart=" helloService);
+      };
+      expected = {
+        name = true;
+        url = true;
+        listen = true;
+        exe = true;
+      };
+    };
+    systemdMeta = {
+      expr = {
+        inherit (hello.meta)
+          app
+          machine
+          start
+          health
+          routes
+          ;
+      };
+      expected = {
+        app = "hello";
+        machine = "box";
+        start = [ "jacquard-app-hello-web.service" ];
+        health = [ { http = "http://127.0.0.1:41000/healthz"; } ];
+        routes.web = "https://hello.example";
+      };
+    };
+    # A secret's value goes through a wrapper that reads it at start.
+    systemdSecretValueWrapper = {
+      expr = lib.hasInfix "jacquard-app-hello-web-env" (
+        lineOf "ExecStart=" (renderHello {
+          appManifest = lib.recursiveUpdate helloManifest {
+            processes.web.env.HELLO_GREETING = "{needs.greeting.value}";
+          };
+        }).units."jacquard-app-hello-web.service"
+      );
+      expected = true;
+    };
+    systemdSchedule = {
+      expr =
+        let
+          r = renderHello {
+            appManifest = removeAttrs helloManifest [ "routes" ] // {
+              processes.web = {
+                package = "hello-server";
+                command = [ "hello-server" ];
+                env.HELLO_STATE = "{state}";
+                schedule = "daily";
+              };
+            };
+          };
+        in
+        {
+          units = builtins.attrNames r.units;
+          inherit (r.meta) start;
+          oneshot = hasLine "Type=oneshot" r.units."jacquard-app-hello-web.service";
+          calendar = hasLine "OnCalendar=daily" r.units."jacquard-app-hello-web.timer";
+        };
+      expected = {
+        units = [
+          "jacquard-app-hello-web.service"
+          "jacquard-app-hello-web.timer"
+        ];
+        start = [ "jacquard-app-hello-web.timer" ];
+        oneshot = true;
+        calendar = true;
+      };
+    };
+
+    # dev: the same manifest, run locally.
+    devInfo = {
+      expr = jacquardLib.devInfo "hello" helloManifest;
+      expected = {
+        endpoints = [ "web.http" ];
+        secrets = [ "greeting" ];
+        apps = [ ];
+      };
+    };
+    devRender = {
+      expr =
+        let
+          p = builtins.head helloDev.processes;
+        in
+        {
+          inherit (p) name;
+          listen = lib.elem "127.0.0.1:5000" p.argv;
+          inherit (p.env) HELLO_GREETING_FILE HELLO_STATE HELLO_NAME;
+          inherit (helloDev) routes;
+        };
+      expected = {
+        name = "web";
+        listen = true;
+        HELLO_GREETING_FILE = "/tmp/secrets/greeting";
+        HELLO_STATE = "/tmp/state";
+        HELLO_NAME = "hello@dev";
+        routes.web = "http://127.0.0.1:5000";
+      };
+    };
+    devNeedsBindings = {
+      expr = fails (
+        jacquardLib.renderDev {
+          inherit pkgs;
+          app = "hello";
+          appManifest = lib.recursiveUpdate helloManifest {
+            needs.search = {
+              type = "app";
+              app = "search";
+              endpoint = "api";
+            };
+            processes.web.env.SEARCH = "{needs.search.url}";
+          };
+          packages = helloPackages;
+          ports."web.http" = 5000;
+          stateDir = "/tmp/state";
+          secretsDir = "/tmp/secrets";
+        }
+      ).processes;
+      expected = true;
     };
   };
 in

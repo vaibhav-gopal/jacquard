@@ -8,35 +8,9 @@ let
   manifest = import ./manifest.nix { inherit lib; };
   ports = import ./ports.nix { inherit lib manifest; };
   common = import ../renderers/common.nix { inherit lib manifest; };
-  container = import ../renderers/container.nix { inherit lib common; };
-  compose = import ../renderers/compose.nix {
-    inherit
-      lib
-      manifest
-      common
-      container
-      ;
-  };
   renderers = {
-    inherit container compose;
-    systemd = import ../renderers/systemd.nix {
-      inherit
-        lib
-        manifest
-        common
-        container
-        compose
-        ;
-    };
-    launchd = import ../renderers/launchd.nix { inherit lib manifest common; };
-    dev = import ../renderers/dev.nix {
-      inherit
-        lib
-        manifest
-        common
-        container
-        ;
-    };
+    systemd = import ../renderers/systemd.nix { inherit lib manifest common; };
+    dev = import ../renderers/dev.nix { inherit lib manifest common; };
   };
 in
 {
@@ -57,7 +31,8 @@ in
   allocatePorts = ports.allocate;
   inherit (ports) appEndpoints;
 
-  # Renderers (DESIGN.md §10.3), exposed for tests and `jacquard dev`.
+  # Renderers (DESIGN.md §10.3): systemd (the core of phase 2's Clan
+  # service) and dev (`jacquard dev`).
   inherit renderers;
   devInfo = renderers.dev.info;
   renderDev = renderers.dev.render;
