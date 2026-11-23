@@ -901,6 +901,9 @@ As built (M2):
   a healthy generation disarms the guard; an unhealthy one is rolled back
   under a fresh guard (armed before the first is stopped), then disarmed
   (§13.8). A guard window under settle + 15 s is refused before realising.
+  A guard left on the machine (the controller unreachable, a stop that
+  failed) is waited for until it is gone before the agent moves on, since
+  it would otherwise undo the next release when it fires.
 - **Drift**: `jacquard drift [machines] --controller URL [--local]`
   compares the newest release (`status.latest`) with what each unit's
   activator reports active (over SSH, or locally), and checks that a
@@ -936,11 +939,26 @@ As built (M1):
   it, the settle and the confirmation (a slow switch fails safe: rolled
   back, reported): a window under settle + 15 s is refused, one under that
   + 60 s warned about. A rollback by the deployer runs under a fresh guard
-  armed before the first is stopped, so it never races the first near its
-  deadline; a first guard that fired before it could be stopped is left to
-  finish. An error with a guard armed is reported with the guard that will
-  roll back. With `rollback = never` nothing is rolled back, and the output
-  says the profile may still point at the new generation.
+  armed before the first is stopped, so the deployer's rollback doesn't
+  run alongside the first guard's near its deadline; a first guard that
+  fired before it could be stopped is left to finish. The fresh guard fires
+  no earlier than a full window after the first's deadline, so where both
+  stay armed (the target lost right after the fresh arm, a stop that fails)
+  their rollbacks are a window apart, the second restoring the same
+  generation again. Arming is idempotent: a retry after a lost answer finds
+  its own timer or label and counts it armed. Every guard that may still be
+  on the target when the deploy ends (never stopped, a stop that failed,
+  fired and still running) gets a `left` line saying what it will do; one
+  that fired is never said to stay armed. A guard that is gone while the
+  previous generation isn't active is reported NOT RESTORED, never as a
+  rollback. home-manager after a dropped connection is reverted even when
+  its activation succeeded, and the output says so. home-manager's guard on
+  Linux, a `systemd --user` timer, would stop with the user's manager when
+  the last session ends, so it is armed only where lingering is on
+  (`loginctl show-user <uid> -p Linger`); elsewhere the deploy is refused
+  with how to turn it on (root's to do, in the machine's configuration).
+  With `rollback = never` nothing is rolled back, and the output says the
+  profile may still point at the new generation.
 - The switch runs in a transient unit (like `nixos-rebuild`), so it
   survives a dropped SSH session.
 - The guard has three timer backends behind one `Guard`: `systemd-run`

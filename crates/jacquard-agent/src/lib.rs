@@ -34,7 +34,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jacquard_activate::guard::{
-    GuardKind, GuardOptions, HEALTH_SETTLE, Outcome, check_window, guarded_activate,
+    GuardKind, GuardOptions, Guarded, HEALTH_SETTLE, Outcome, check_window, guarded_activate,
+    wait_until_gone,
 };
 use jacquard_activate::{
     Activator, AgentUnit, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
@@ -407,9 +408,11 @@ fn apply_unit(
             rollback_on_failure: rollback,
         };
         let reach = Reachable { client };
-        let outcome = guarded_activate(activator.as_ref(), &reach, unit, &path, &opts)
+        let guarded = guarded_activate(activator.as_ref(), &reach, unit, &path, &opts)
             .map_err(|e| err(&e))?;
-        guarded_result(activator.as_ref(), unit, outcome, window)
+        // The guards are on this machine: their state is read locally,
+        // whether or not the controller answers.
+        guarded_result(activator.as_ref(), &Local, unit, guarded, opts.retry)
     } else {
         let mut r = unguarded(activator.as_ref(), unit, &path, rollback).map_err(|e| err(&e))?;
         // A new agent generation takes over once this process exits.
@@ -460,12 +463,43 @@ fn after_health(
     }
 }
 
+/// What a guarded activation comes to. A guard it left on this machine
+/// (`exec` reads it) restores the previous generation when it fires, which
+/// would silently undo whatever the agent applies next: every one is waited
+/// for until it is gone (stopped, or fired and finished) before the result
+/// is read, and one still there after that is named in it.
 fn guarded_result(
+    activator: &dyn Activator,
+    exec: &dyn Executor,
+    unit: &jacquard_plan::Unit,
+    guarded: Guarded,
+    retry: Duration,
+) -> UnitResult {
+    let Guarded { outcome, mut left } = guarded;
+    let still: Vec<String> = if wait_until_gone(exec, &mut left, retry) {
+        Vec::new()
+    } else {
+        let previous = outcome.previous();
+        left.iter()
+            .filter(|g| g.left())
+            .map(|g| g.left_line(previous))
+            .collect()
+    };
+    let mut r = outcome_result(activator, unit, outcome);
+    if !still.is_empty() {
+        let _ = write!(r.detail, "; still there: {}", still.join("; "));
+    }
+    r
+}
+
+fn outcome_result(
     activator: &dyn Activator,
     unit: &jacquard_plan::Unit,
     outcome: Outcome,
-    window: Duration,
 ) -> UnitResult {
+    // Whether `previous` is active, read after the guards are gone.
+    let restored =
+        |previous: &StorePath| activator.current(unit).ok().flatten().as_ref() == Some(previous);
     match outcome {
         Outcome::Activated { report, .. } => UnitResult {
             outcome: UnitOutcome::Activated,
@@ -514,47 +548,45 @@ fn guarded_result(
             UnitOutcome::RolledBack,
             format!("the guard restored {previous} before the controller was reached"),
         ),
-        Outcome::Unreachable { previous, detail } => {
-            // The guard timer restores `previous` by itself: wait for it.
-            let restored = wait_for(
-                activator,
-                unit,
-                &previous,
-                window + Duration::from_secs(180),
-            );
-            done(
-                UnitOutcome::RolledBack,
-                format!(
-                    "controller unreachable within {}s of the switch ({detail}); the guard {} {previous}",
-                    window.as_secs(),
-                    restored_or_not(restored)
-                ),
-            )
-        }
-        Outcome::Interrupted {
+        Outcome::NotRestored {
             previous,
-            error,
+            current,
             guard,
-        } => {
-            // Left armed: its timer restores `previous` at the window's end.
-            let restored = wait_for(
-                activator,
-                unit,
-                &previous,
-                window + Duration::from_secs(180),
-            );
+        } => done(
+            UnitOutcome::Failed,
+            format!(
+                "the guard {guard} fired or is gone, but {previous} isn't active (active: {})",
+                current.as_ref().map_or("nothing", StorePath::as_str)
+            ),
+        ),
+        Outcome::Unreachable { previous, detail } => {
+            let restored = restored(&previous);
             done(
-                if restored {
-                    UnitOutcome::RolledBack
-                } else {
-                    UnitOutcome::Failed
-                },
+                rolled_back_or_failed(restored),
                 format!(
-                    "error with the guard armed ({error}); the guard {guard} {} {previous}",
+                    "controller unreachable after the switch ({detail}); the guard {} {previous}",
                     restored_or_not(restored)
                 ),
             )
         }
+        Outcome::Interrupted { previous, error } => {
+            let restored = restored(&previous);
+            done(
+                rolled_back_or_failed(restored),
+                format!(
+                    "error with a guard armed ({error}); the guard {} {previous}",
+                    restored_or_not(restored)
+                ),
+            )
+        }
+    }
+}
+
+fn rolled_back_or_failed(restored: bool) -> UnitOutcome {
+    if restored {
+        UnitOutcome::RolledBack
+    } else {
+        UnitOutcome::Failed
     }
 }
 
@@ -562,25 +594,8 @@ fn restored_or_not(restored: bool) -> &'static str {
     if restored {
         "restored"
     } else {
-        "has not (yet) restored"
+        "has not restored"
     }
-}
-
-/// Wait until `want` is the active generation again.
-fn wait_for(
-    activator: &dyn Activator,
-    unit: &jacquard_plan::Unit,
-    want: &StorePath,
-    limit: Duration,
-) -> bool {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if activator.current(unit).ok().flatten().as_ref() == Some(want) {
-            return true;
-        }
-        thread::sleep(Duration::from_secs(2));
-    }
-    false
 }
 
 fn unguarded(
@@ -691,10 +706,15 @@ mod tests {
             why: "system is degraded; failed units: foo.service".into(),
             rolled_back,
         };
-        let window = Duration::from_secs(90);
-        // Rolled back by guarded_activate (guard still armed): rolled-back,
-        // and no switch to restart the agent for.
-        let r = guarded_result(&At(OLD), &system(), unhealthy(true), window);
+        let none = |outcome| Guarded {
+            outcome,
+            left: Vec::new(),
+        };
+        let gone = Timers::new(0);
+        let retry = Duration::from_millis(1);
+        // Rolled back by guarded_activate under a fresh guard, then
+        // disarmed: rolled-back, and no switch to restart the agent for.
+        let r = guarded_result(&At(OLD), &gone, &system(), none(unhealthy(true)), retry);
         assert_eq!(r.outcome, UnitOutcome::RolledBack);
         assert_eq!(
             r.detail,
@@ -705,7 +725,7 @@ mod tests {
         assert_eq!(r.log, "switched\n");
         assert!(!r.switched);
         // rollback = never: failed, and the new generation stays switched to.
-        let r = guarded_result(&At(NEW), &system(), unhealthy(false), window);
+        let r = guarded_result(&At(NEW), &gone, &system(), none(unhealthy(false)), retry);
         assert_eq!(r.outcome, UnitOutcome::Failed);
         assert_eq!(
             r.detail,
@@ -714,23 +734,117 @@ mod tests {
         assert!(r.switched);
     }
 
+    /// This machine's systemd, as the guards see it: `systemctl is-active`
+    /// says a guard's timer is loaded for its first `polls` asks, then that
+    /// it and its service are gone.
+    #[derive(Debug)]
+    struct Timers {
+        polls: usize,
+        asked: std::cell::Cell<usize>,
+    }
+
+    impl Timers {
+        fn new(polls: usize) -> Self {
+            Self {
+                polls,
+                asked: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl Executor for Timers {
+        fn run(&self, argv: &[String], _: Duration) -> Result<ExecOutput, ExecError> {
+            if argv.get(1).is_none_or(|a| a != "is-active") {
+                return Ok(ExecOutput {
+                    code: Some(0),
+                    ..ExecOutput::default()
+                });
+            }
+            let loaded = argv.get(2).is_some_and(|u| u.ends_with(".timer")) && {
+                self.asked.set(self.asked.get() + 1);
+                self.asked.get() <= self.polls
+            };
+            Ok(ExecOutput {
+                code: Some(if loaded { 0 } else { 3 }),
+                stdout: if loaded { "active\n" } else { "inactive\n" }.into(),
+                stderr: String::new(),
+            })
+        }
+        fn target(&self) -> String {
+            "local".into()
+        }
+    }
+
+    /// A guard armed on `timers` restoring OLD.
+    fn armed(timers: &Timers, name: &str) -> jacquard_activate::guard::Guard {
+        jacquard_activate::guard::Guard::arm(
+            timers,
+            GuardKind::Systemd,
+            &system(),
+            name,
+            &StorePath::new(OLD).unwrap(),
+            Duration::from_secs(90),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn guarded_result_says_an_armed_guard_restores_after_an_error() {
-        let interrupted = || Outcome::Interrupted {
-            previous: StorePath::new(OLD).unwrap(),
-            error: "`readlink /run/current-system` failed (exit 127)".into(),
-            guard: "jacquard-guard-7".into(),
+    fn guarded_result_waits_for_every_guard_left_before_moving_on() {
+        // The controller was unreachable; the deployer's own rollback had
+        // already made OLD active, but a guard is still armed. Reading OLD
+        // isn't enough: the agent waits until the guard is gone, or it
+        // would later revert whatever release comes next.
+        let timers = Timers::new(3);
+        let left = vec![armed(&timers, "jacquard-guard-7")];
+        let guarded = Guarded {
+            outcome: Outcome::Unreachable {
+                previous: StorePath::new(OLD).unwrap(),
+                detail: "controller timed out".into(),
+            },
+            left,
         };
-        // The guard has restored the previous generation: rolled back.
-        let r = guarded_result(&At(OLD), &system(), interrupted(), Duration::ZERO);
+        let r = guarded_result(
+            &At(OLD),
+            &timers,
+            &system(),
+            guarded,
+            Duration::from_millis(1),
+        );
         assert_eq!(r.outcome, UnitOutcome::RolledBack);
         assert!(
-            r.detail.contains("error with the guard armed")
-                && r.detail
-                    .contains("the guard jacquard-guard-7 restored /nix/store/old-system"),
+            r.detail
+                .contains("the guard restored /nix/store/old-system"),
             "{}",
             r.detail
         );
+        // It asked until the timer was gone: 3 loaded answers, then one.
+        assert_eq!(timers.asked.get(), 4);
+    }
+
+    #[test]
+    fn guarded_result_says_an_armed_guard_restores_after_an_error() {
+        let interrupted = || Guarded {
+            outcome: Outcome::Interrupted {
+                previous: StorePath::new(OLD).unwrap(),
+                error: "`readlink /run/current-system` failed (exit 127)".into(),
+            },
+            left: vec![armed(&Timers::new(0), "jacquard-guard-7")],
+        };
+        let retry = Duration::from_millis(1);
+        // The guard has restored the previous generation: rolled back.
+        let r = guarded_result(&At(OLD), &Timers::new(0), &system(), interrupted(), retry);
+        assert_eq!(r.outcome, UnitOutcome::RolledBack);
+        assert!(
+            r.detail.contains("error with a guard armed")
+                && r.detail
+                    .contains("the guard restored /nix/store/old-system"),
+            "{}",
+            r.detail
+        );
+        // It hasn't: failed, never "rolled back".
+        let r = guarded_result(&At(NEW), &Timers::new(0), &system(), interrupted(), retry);
+        assert_eq!(r.outcome, UnitOutcome::Failed);
+        assert!(r.detail.contains("has not restored"), "{}", r.detail);
     }
 
     /// The pull-deploy VM test's third release: a manual release naming

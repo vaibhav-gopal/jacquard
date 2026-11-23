@@ -35,15 +35,29 @@
 //! guard armed first, with the first guard stopped before the rollback
 //! starts: a rollback begun near the first guard's deadline (or past it,
 //! with its timer not yet fired) would otherwise race it, and darwin and
-//! home-manager would run two `activate`s at once. A first guard that
-//! fired before it could be stopped is left to finish instead. An error
-//! that stops the deployer with a guard armed ends in
-//! [`Outcome::Interrupted`]: that guard rolls back at its deadline.
+//! home-manager would run two `activate`s at once. The fresh guard fires
+//! no earlier than a full window after the first's deadline, so when both
+//! are left armed (the target lost right after the fresh arm, a stop that
+//! fails) the first's rollback has a window to finish before the fresh one
+//! restores the same generation once more. A first guard that fired before
+//! it could be stopped is left to finish instead. Arming is idempotent: an
+//! arm whose answer was lost is retried, and a guard of its name already
+//! on the target counts as armed.
+//!
+//! Every guard that may still be on the target when the deployer is done
+//! (never stopped, a stop that failed, one that fired and still runs) is
+//! listed in [`Guarded::left`], with what is known of it; an error that
+//! stops the deployer with a guard there ends in [`Outcome::Interrupted`].
+//! A guard that is gone while the previous generation isn't active is
+//! [`Outcome::NotRestored`], never [`Outcome::RolledBackByGuard`].
 //!
 //! One [`Guard`], three timer backends ([`GuardKind`]):
 //! - `nixos` units: a transient system timer (`systemd-run`);
 //! - standalone `home-manager` units on Linux: a transient *user* timer
-//!   (`systemd-run --user`) that runs the previous generation's `activate`;
+//!   (`systemd-run --user`) that runs the previous generation's `activate`.
+//!   It lives in the user's manager, which stops with the user's last
+//!   session unless lingering is on, so it is armed only where lingering
+//!   is on ([`check_linger`]);
 //! - `darwin` units (and home-manager on macOS): a launchd job
 //!   (`launchctl submit`) that sleeps out the window, restores the previous
 //!   generation and removes itself. launchd has no timers, so this is the
@@ -77,11 +91,21 @@ pub const CONFIRM_MARGIN: Duration = Duration::from_secs(15);
 /// A launchd guard is removed only while its deadline is more than twice
 /// this far: the removal must reach the target (within this, with margin)
 /// while the job still sleeps, or it kills the job's rollback part-way.
-const LAUNCHD_MARGIN: Duration = Duration::from_secs(5);
+/// (Shorter in unit tests, which can't wait out seconds.)
+const LAUNCHD_MARGIN: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(5)
+};
 
 /// How long past its deadline a guard that hasn't fired is waited for
 /// before the deployer rolls back an activation that didn't take itself.
-const FIRE_GRACE: Duration = Duration::from_secs(60);
+/// (Shorter in unit tests.)
+const FIRE_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(60)
+};
 
 /// How long the deployer waits for a guard's rollback to finish before it
 /// reports what is active.
@@ -204,16 +228,39 @@ fn systemctl(kind: GuardKind, words: &[&str]) -> Vec<String> {
     cmd
 }
 
-/// An armed rollback timer on the target.
+/// What the deployer knows of a guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    /// Not armed (yet, or its arm failed and nothing of its name is there).
+    Unarmed,
+    /// Armed, or maybe armed (an arm whose answer was lost), and not seen
+    /// to fire: it restores its generation at its deadline.
+    Armed,
+    /// Stopped before it fired.
+    Stopped,
+    /// Seen fired (or, launchd, too close to its deadline to remove): its
+    /// rollback may still run.
+    Fired,
+    /// Fired and finished, or gone.
+    Finished,
+}
+
+/// A rollback timer on the target.
 #[derive(Debug, Clone)]
 pub struct Guard {
     name: String,
     kind: GuardKind,
+    /// When the first attempt to arm it began: it can't fire before
+    /// `armed_at + window` ([`Guard::deadline`]).
     armed_at: Instant,
     window: Duration,
-    /// Stopped (or removed) by [`Guard::disarm`]: a retry after a lost
+    status: Status,
+    /// systemd: `systemctl stop` took the timer, so a retry after a lost
     /// answer only reads the state.
-    stopped: bool,
+    timer_stopped: bool,
+    /// Why it may still be there: an arm whose answer was lost, a stop that
+    /// failed.
+    note: Option<String>,
 }
 
 impl Guard {
@@ -314,30 +361,130 @@ impl Guard {
         to: &StorePath,
         window: Duration,
     ) -> Result<Self, ActivateError> {
+        let mut guard = Self::unarmed(kind, name, window);
+        guard.arm_on(exec, unit, to)?;
+        Ok(guard)
+    }
+
+    /// A guard not armed yet, its clock started now.
+    fn unarmed(kind: GuardKind, name: &str, window: Duration) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind,
+            armed_at: Instant::now(),
+            window,
+            status: Status::Unarmed,
+            timer_stopped: false,
+            note: None,
+        }
+    }
+
+    /// Arm it, idempotently: an arm command that fails while a guard of
+    /// this name is on the target (an earlier attempt of ours whose answer
+    /// was lost) counts as armed. One that can't reach the target leaves it
+    /// maybe armed. The deadline stays the first attempt's, a lower bound.
+    fn arm_on(
+        &mut self,
+        exec: &dyn Executor,
+        unit: &Unit,
+        to: &StorePath,
+    ) -> Result<(), ActivateError> {
+        let result = self.try_arm(exec, unit, to);
+        match &result {
+            Ok(()) => {
+                self.status = Status::Armed;
+                self.note = None;
+            }
+            Err(e) if e.is_unreachable() => {
+                self.status = Status::Armed;
+                self.note = Some(format!("the target dropped while it was being armed: {e}"));
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn try_arm(
+        &self,
+        exec: &dyn Executor,
+        unit: &Unit,
+        to: &StorePath,
+    ) -> Result<(), ActivateError> {
         let candidates = Self::rollback_nix_envs(unit, to);
         let nix_env = if candidates.is_empty() {
             None
         } else {
             Some(first_executable(exec, COMMAND_TIMEOUT, &candidates)?)
         };
-        let cmd = Self::arm_command(kind, unit, name, to, nix_env.as_deref(), window)?;
-        let armed_at = Instant::now();
+        let cmd = Self::arm_command(
+            self.kind,
+            unit,
+            &self.name,
+            to,
+            nix_env.as_deref(),
+            self.window,
+        )?;
         let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
-        if !out.success() {
-            return Err(failed(exec, &cmd, out));
+        if out.success() || self.exists(exec)? {
+            return Ok(());
         }
-        Ok(Self {
-            name: name.to_owned(),
-            kind,
-            armed_at,
-            window,
-            stopped: false,
+        Err(failed(exec, &cmd, out))
+    }
+
+    /// Whether a guard of this name is on the target: its timer loaded
+    /// (systemd), its job listed (launchd).
+    fn exists(&self, exec: &dyn Executor) -> Result<bool, ActivateError> {
+        Ok(match self.kind {
+            GuardKind::Launchd => exec
+                .run(&argv(&["launchctl", "list", &self.name]), COMMAND_TIMEOUT)?
+                .success(),
+            _ => self.is_active(exec, &format!("{}.timer", self.name))? == "active",
         })
     }
 
     /// The timer's base unit name (the launchd label).
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether it may still be on the target: armed and not stopped (or a
+    /// stop that failed), or fired with its rollback maybe still running.
+    pub fn left(&self) -> bool {
+        matches!(self.status, Status::Armed | Status::Fired)
+    }
+
+    /// Whether it was seen to fire (launchd: left to fire, too close to its
+    /// deadline to remove) and wasn't seen to finish.
+    pub fn fired(&self) -> bool {
+        self.status == Status::Fired
+    }
+
+    /// Why it may still be there, if not simply never stopped.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// One line on a guard [`Guard::left`] on the target, restoring
+    /// `previous`: what the deploy summary and the agent's report say.
+    pub fn left_line(&self, previous: &StorePath) -> String {
+        let until = self
+            .deadline()
+            .saturating_duration_since(Instant::now())
+            .as_secs();
+        match (self.fired(), &self.note) {
+            (true, _) => format!(
+                "the guard {} fired and restores {previous} (its rollback may still run)",
+                self.name
+            ),
+            (false, None) => format!(
+                "the guard {} stays armed and restores {previous} when its window ends (in {until}s or more)",
+                self.name
+            ),
+            (false, Some(why)) => format!(
+                "the guard {} may still be armed ({why}); if so it restores {previous} when its window ends (in {until}s or more)",
+                self.name
+            ),
+        }
     }
 
     /// When the timer fires, at the earliest: it was started on the target
@@ -384,7 +531,7 @@ impl Guard {
     /// job is still there (`launchctl list`; it removes itself at the end).
     pub fn state(&self, exec: &dyn Executor) -> Result<GuardState, ActivateError> {
         if self.kind == GuardKind::Launchd {
-            if self.stopped || Instant::now() < self.deadline() {
+            if self.status == Status::Stopped || Instant::now() < self.deadline() {
                 return Ok(GuardState::Pending);
             }
             let out = exec.run(&argv(&["launchctl", "list", &self.name]), COMMAND_TIMEOUT)?;
@@ -410,21 +557,49 @@ impl Guard {
     /// a stop that finds no timer (exit 5) means it fired and finished
     /// (`RemainAfterElapse=no` unloads it then); a stop that worked and an
     /// `inactive` service mean pending; a running or failed service, fired.
-    /// launchd: [`Guard::disarm_launchd`].
+    /// launchd: [`Guard::disarm_launchd`]. What it finds is remembered
+    /// ([`Guard::left`]); a stop that failed is its [`Guard::note`].
     pub fn disarm(&mut self, exec: &dyn Executor) -> Result<GuardState, ActivateError> {
-        if self.kind == GuardKind::Launchd {
-            return self.disarm_launchd(exec);
+        let result = if self.kind == GuardKind::Launchd {
+            self.disarm_launchd(exec)
+        } else {
+            self.disarm_systemd(exec)
+        };
+        match &result {
+            Ok(state) => self.saw(*state),
+            Err(e) => self.note = Some(format!("stopping it failed: {e}")),
         }
-        if !self.stopped {
+        result
+    }
+
+    /// Remember what a look at the guard found.
+    fn saw(&mut self, state: GuardState) {
+        match state {
+            // Still armed, or stopped (which the disarm itself records).
+            GuardState::Pending => {}
+            GuardState::Running => self.status = Status::Fired,
+            GuardState::Finished => self.status = Status::Finished,
+        }
+        if self.status != Status::Armed {
+            self.note = None;
+        }
+    }
+
+    fn disarm_systemd(&mut self, exec: &dyn Executor) -> Result<GuardState, ActivateError> {
+        if !self.timer_stopped {
             let cmd = self.disarm_command();
             let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
             match out.code {
-                Some(0) => self.stopped = true,
+                Some(0) => self.timer_stopped = true,
                 Some(5) => return Ok(GuardState::Finished),
                 _ => return Err(failed(exec, &cmd, out)),
             }
         }
-        Ok(self.service_state(exec)?.unwrap_or(GuardState::Pending))
+        let state = self.service_state(exec)?.unwrap_or(GuardState::Pending);
+        if state == GuardState::Pending {
+            self.status = Status::Stopped;
+        }
+        Ok(state)
     }
 
     /// `launchctl remove` kills the job whatever it runs, so it is removed
@@ -435,7 +610,7 @@ impl Guard {
     /// deadline means an earlier removal of ours whose answer was lost took
     /// it (the job can't have run yet): pending.
     fn disarm_launchd(&mut self, exec: &dyn Executor) -> Result<GuardState, ActivateError> {
-        if self.stopped {
+        if self.status == Status::Stopped {
             return Ok(GuardState::Pending);
         }
         let left = self.deadline().saturating_duration_since(Instant::now());
@@ -450,8 +625,40 @@ impl Guard {
                 return Err(failed(exec, &cmd, out));
             }
         }
-        self.stopped = true;
+        self.status = Status::Stopped;
         Ok(GuardState::Pending)
+    }
+}
+
+/// Refuse a `systemd --user` guard that wouldn't outlive the connection:
+/// the user's manager, and every timer in it, stops once the user's last
+/// session ends (about 10 s after the ssh session that armed it drops)
+/// unless lingering is on for the user. Jacquard doesn't turn it on:
+/// that's the machine's configuration, and needs root.
+pub fn check_linger(exec: &dyn Executor) -> Result<(), ActivateError> {
+    let id = argv(&["id", "-u"]);
+    let out = exec.run(&id, COMMAND_TIMEOUT)?;
+    let uid = out.stdout.trim().to_owned();
+    if !out.success() || uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(failed(exec, &id, out));
+    }
+    let cmd = argv(&[
+        "loginctl",
+        "show-user",
+        &uid,
+        "--property=Linger",
+        "--value",
+    ]);
+    let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
+    if !out.success() {
+        return Err(failed(exec, &cmd, out));
+    }
+    match out.stdout.trim() {
+        "yes" => Ok(()),
+        _ => Err(ActivateError::NoLinger {
+            target: exec.target(),
+            uid,
+        }),
     }
 }
 
@@ -509,32 +716,72 @@ pub enum Outcome {
         /// Whether we reactivated `previous`.
         rolled_back: bool,
     },
-    /// We reconnected, but the guard had already rolled the machine back.
+    /// We reconnected, but the guard had already rolled the machine back:
+    /// `previous` is active again.
     RolledBackByGuard {
         /// The generation restored.
         previous: StorePath,
-        /// What is active now.
-        current: Option<StorePath>,
+        /// The connection dropped during an activation nothing on the
+        /// target can confirm (home-manager), so the guard reverted it
+        /// whether or not it succeeded.
+        unconfirmed: bool,
     },
-    /// We couldn't reconnect before the deadline: the guard rolls the
-    /// machine back to `previous` by itself.
+    /// A guard fired, or is gone, yet `previous` isn't active: its rollback
+    /// failed (or still runs, see [`Guarded::left`]), or the guard itself
+    /// was lost. Nothing restores `previous`.
+    NotRestored {
+        /// The generation the guard should have restored.
+        previous: StorePath,
+        /// What is active.
+        current: Option<StorePath>,
+        /// The guard (its timer unit, or launchd label).
+        guard: String,
+    },
+    /// We couldn't reconnect before the deadline: the guards in
+    /// [`Guarded::left`] roll the machine back to `previous` by themselves.
     Unreachable {
         /// The generation the guard restores.
         previous: StorePath,
         /// The last connection error.
         detail: String,
     },
-    /// An error stopped the deployer while a guard was armed (a command
-    /// that failed, an answer it couldn't read): the guard is left armed
-    /// and restores `previous` when its window ends.
+    /// An error stopped the deployer while a guard was on the target (a
+    /// command that failed, an answer it couldn't read): the guards in
+    /// [`Guarded::left`] restore `previous`.
     Interrupted {
-        /// The generation the guard restores.
+        /// The generation the guards restore.
         previous: StorePath,
         /// The error.
         error: String,
-        /// The guard left armed (its timer unit, or launchd label).
-        guard: String,
     },
+}
+
+impl Outcome {
+    /// The generation before, which every guard restores.
+    pub fn previous(&self) -> &StorePath {
+        match self {
+            Self::Activated { previous, .. }
+            | Self::Unhealthy { previous, .. }
+            | Self::Failed { previous, .. }
+            | Self::RolledBackByGuard { previous, .. }
+            | Self::NotRestored { previous, .. }
+            | Self::Unreachable { previous, .. }
+            | Self::Interrupted { previous, .. } => previous,
+        }
+    }
+}
+
+/// How a guarded activation ended, and the guards it left on the target.
+#[derive(Debug)]
+pub struct Guarded {
+    /// How it ended.
+    pub outcome: Outcome,
+    /// Every guard that may still be on the target ([`Guard::left`]):
+    /// never stopped, a stop that failed, or fired and maybe still rolling
+    /// back. Each restores `previous` (once more) when it fires, so whoever
+    /// moves on to another generation waits for them first
+    /// ([`wait_until_gone`]).
+    pub left: Vec<Guard>,
 }
 
 /// What one look at the target after the activation found.
@@ -560,44 +807,58 @@ enum Seen {
 /// generation is confirmed active (see the module docs for the rule),
 /// settle, verify, and disarm only a healthy one.
 ///
-/// `Err` only before a guard is armed (or once it is stopped): an error
-/// with a guard armed is [`Outcome::Interrupted`], so the caller can say
-/// that the guard will roll back.
+/// `Err` only before a guard is armed (or once every guard is stopped or
+/// finished): an error with a guard on the target is
+/// [`Outcome::Interrupted`], so the caller can say what will roll back.
+/// A home-manager guard on Linux is refused where lingering is off
+/// ([`check_linger`]).
 pub fn guarded_activate(
     activator: &dyn Activator,
     exec: &dyn Executor,
     unit: &Unit,
     new: &StorePath,
     opts: &GuardOptions,
-) -> Result<Outcome, ActivateError> {
+) -> Result<Guarded, ActivateError> {
     let previous = activator
         .current(unit)?
         .ok_or_else(|| ActivateError::NoCurrent(unit.id.clone()))?;
-    let mut guard = Guard::arm(exec, opts.kind, unit, &opts.name, &previous, opts.window)?;
-    match guarded(
+    if opts.kind == GuardKind::SystemdUser {
+        check_linger(exec)?;
+    }
+    let first = Guard::arm(exec, opts.kind, unit, &opts.name, &previous, opts.window)?;
+    let mut guards = vec![first];
+    let outcome = match guarded(
         activator,
         exec,
-        &mut guard,
+        &mut guards,
         unit,
         new,
         previous.clone(),
         opts,
     ) {
-        Err(e) if !guard.stopped => Ok(Outcome::Interrupted {
+        Ok(outcome) => outcome,
+        Err(e) if guards.iter().any(Guard::left) => Outcome::Interrupted {
             previous,
             error: e.to_string(),
-            guard: guard.name,
-        }),
-        other => other,
-    }
+        },
+        Err(e) => return Err(e),
+    };
+    let left = guards.into_iter().filter(Guard::left).collect();
+    Ok(Guarded { outcome, left })
 }
 
-/// [`guarded_activate`] once `guard` is armed. [`undo`] may replace
-/// `guard` with a fresh one: `guard` is always the one left armed.
+/// The guard armed last: the one that decides.
+fn last(guards: &mut [Guard]) -> &mut Guard {
+    let n = guards.len();
+    &mut guards[n - 1]
+}
+
+/// [`guarded_activate`] once the first guard is armed. [`undo`] arms a
+/// fresh one after it: the last of `guards` is the one that decides.
 fn guarded(
     activator: &dyn Activator,
     exec: &dyn Executor,
-    guard: &mut Guard,
+    guards: &mut Vec<Guard>,
     unit: &Unit,
     new: &StorePath,
     previous: StorePath,
@@ -610,14 +871,18 @@ fn guarded(
         Err(e) if e.is_unreachable() => None,
         Err(e) => {
             let error = e.to_string();
-            return undo(activator, exec, guard, unit, previous, opts, |p| {
+            return undo(activator, exec, guards, unit, previous, opts, |p| {
                 failed_outcome(p, error, opts)
             });
         }
     };
+    // After a dropped connection, nothing on the target may confirm the
+    // activation (home-manager): the guard then reverts it either way.
+    let unconfirmed = report.is_none() && !activator.current_marks_completion();
 
     // Reconnect: every look is a fresh ssh connection.
     loop {
+        let guard = last(guards);
         let seen = match retrying(guard.deadline(), opts.retry, || {
             observe(activator, exec, guard, unit, new, report.is_some())
         })? {
@@ -631,8 +896,15 @@ fn guarded(
             }
             Seen::Active => break,
             Seen::Fired => {
-                let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
-                return Ok(Outcome::RolledBackByGuard { previous, current });
+                return by_guard(
+                    activator,
+                    exec,
+                    guard,
+                    unit,
+                    previous,
+                    opts.retry,
+                    unconfirmed,
+                );
             }
             Seen::NotActive(current) => format!(
                 "{new} isn't active after the activation (active: {})",
@@ -643,7 +915,7 @@ fn guarded(
                  confirms it finished"
             ),
         };
-        return undo(activator, exec, guard, unit, previous, opts, |p| {
+        return undo(activator, exec, guards, unit, previous, opts, |p| {
             failed_outcome(p, error, opts)
         });
     }
@@ -652,6 +924,7 @@ fn guarded(
     // system settle, judge its health, and only then disarm. A unit that
     // fails shortly after the switch is caught while the guard can still
     // undo the generation.
+    let guard = last(guards);
     thread::sleep(settle_time(guard, opts.settle));
     let health = match retrying(guard.deadline(), opts.retry, || activator.verify(unit))? {
         Ok(health) => health,
@@ -666,7 +939,7 @@ fn guarded(
         },
     };
     if let Health::Unhealthy(why) = health {
-        return undo(activator, exec, guard, unit, previous, opts, |previous| {
+        return undo(activator, exec, guards, unit, previous, opts, |previous| {
             Outcome::Unhealthy {
                 previous,
                 report,
@@ -678,8 +951,7 @@ fn guarded(
     match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
         Ok(GuardState::Pending) => Ok(Outcome::Activated { previous, report }),
         Ok(GuardState::Running | GuardState::Finished) => {
-            let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
-            Ok(Outcome::RolledBackByGuard { previous, current })
+            by_guard(activator, exec, guard, unit, previous, opts.retry, false)
         }
         Err(detail) => Ok(Outcome::Unreachable { previous, detail }),
     }
@@ -770,65 +1042,66 @@ fn failed_outcome(previous: StorePath, error: String, opts: &GuardOptions) -> Ou
 /// The generation failed, didn't take or is unhealthy: roll back to
 /// `previous` and say so with `outcome`.
 ///
-/// The rollback runs under a fresh guard (`<name>-undo`, a full window,
-/// restoring `previous` too), armed before the first one is stopped:
-/// rolling back under the first guard would race it near its deadline (or
-/// past it, a systemd timer that hasn't fired yet), and on darwin and
-/// home-manager run two `activate`s at once. Stopping the first guard
-/// decides: stopped before it fired, the deployer rolls back with the fresh
-/// guard armed (if that fails or the connection drops, the fresh guard
-/// does it), then disarms it; fired, the fresh guard is stopped and the
-/// first one left to finish ([`Outcome::RolledBackByGuard`]). If the
-/// machine can't be reached to disarm the fresh guard, it restores
-/// `previous` once more, which changes nothing.
+/// The rollback runs under a fresh guard (`<name>-undo`, restoring
+/// `previous` too), armed before the first one is stopped: rolling back
+/// under the first guard would race it near its deadline (or past it, a
+/// systemd timer that hasn't fired yet), and on darwin and home-manager run
+/// two `activate`s at once. The fresh guard fires no earlier than a full
+/// window after the first's deadline, so if both stay armed (the target
+/// lost right after the fresh arm, a stop that fails) the first's rollback
+/// has a window to finish before the fresh one runs the same rollback
+/// again. Stopping the first guard decides: stopped before it fired, the
+/// deployer rolls back with the fresh guard armed (if that fails or the
+/// connection drops, the fresh guard does it), then disarms it; fired, the
+/// fresh guard is stopped and the first one left to finish
+/// ([`Outcome::RolledBackByGuard`]). A fresh guard that can't be stopped
+/// is left on the target ([`Guarded::left`]) and restores `previous` once
+/// more.
 ///
 /// With `rollback = never` nothing is rolled back: the guard is stopped,
-/// unless it fired first. `guard` is left as the guard still armed, for
-/// [`guarded_activate`]'s [`Outcome::Interrupted`].
+/// unless it fired first. Every guard armed is in `guards`, for
+/// [`guarded_activate`]'s [`Guarded::left`].
 fn undo(
     activator: &dyn Activator,
     exec: &dyn Executor,
-    guard: &mut Guard,
+    guards: &mut Vec<Guard>,
     unit: &Unit,
     previous: StorePath,
     opts: &GuardOptions,
     outcome: impl FnOnce(StorePath) -> Outcome,
 ) -> Result<Outcome, ActivateError> {
     if !opts.rollback_on_failure {
+        let guard = last(guards);
         return match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
             Ok(GuardState::Pending) => Ok(outcome(previous)),
             Ok(GuardState::Running | GuardState::Finished) => {
-                let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
-                Ok(Outcome::RolledBackByGuard { previous, current })
+                by_guard(activator, exec, guard, unit, previous, opts.retry, false)
             }
             Err(detail) => Ok(Outcome::Unreachable { previous, detail }),
         };
     }
-    let fresh = match retrying(guard.deadline(), opts.retry, || {
-        Guard::arm(
-            exec,
-            opts.kind,
-            unit,
-            &format!("{}-undo", opts.name),
-            &previous,
-            opts.window,
-        )
-    })? {
-        Ok(fresh) => fresh,
-        Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
-    };
-    let mut first = std::mem::replace(guard, fresh);
-    match retrying(guard.deadline(), opts.retry, || first.disarm(exec))? {
+    let first_deadline = last(guards).deadline();
+    let window = first_deadline.saturating_duration_since(Instant::now()) + opts.window;
+    let mut fresh = Guard::unarmed(opts.kind, &format!("{}-undo", opts.name), window);
+    let armed = retrying(first_deadline, opts.retry, || {
+        fresh.arm_on(exec, unit, &previous)
+    });
+    guards.push(fresh);
+    if let Err(detail) = armed? {
+        return Ok(Outcome::Unreachable { previous, detail });
+    }
+    let n = guards.len();
+    let (firsts, fresh) = guards.split_at_mut(n - 1);
+    let (first, fresh) = (last(firsts), &mut fresh[0]);
+    match retrying(fresh.deadline(), opts.retry, || first.disarm(exec))? {
         Ok(GuardState::Pending) => {}
         Ok(GuardState::Running | GuardState::Finished) => {
             // The first guard fired (or, launchd, is too close to its
             // deadline to remove): stop the fresh one, which surely still
-            // sleeps (if that fails it restores `previous` once more), and
-            // let the first finish.
-            let _ = retrying(guard.deadline(), opts.retry, || guard.disarm(exec));
-            *guard = first;
-            let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
-            return Ok(Outcome::RolledBackByGuard { previous, current });
+            // sleeps, and let the first finish. A fresh guard that can't be
+            // stopped stays in `guards`, reported left.
+            let _ = retrying(fresh.deadline(), opts.retry, || fresh.disarm(exec));
+            return by_guard(activator, exec, first, unit, previous, opts.retry, false);
         }
         Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
     }
@@ -839,37 +1112,95 @@ fn undo(
         }
         Err(e) => return Err(e),
     }
-    match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
+    match retrying(fresh.deadline(), opts.retry, || fresh.disarm(exec)) {
+        Ok(Ok(GuardState::Pending)) => {}
         // Fired after all (the rollback outlasted its window): it restores
         // `previous` once more; let it finish.
-        Ok(GuardState::Running | GuardState::Finished) => {
-            wait_for_guard(activator, exec, guard, unit, opts.retry)?;
+        Ok(Ok(GuardState::Running | GuardState::Finished)) => {
+            wait_for_guard(exec, fresh, opts.retry)?;
         }
-        Ok(GuardState::Pending) | Err(_) => {}
+        // Not stopped: the rollback is done, and the guard, left on the
+        // target, restores `previous` once more at its deadline.
+        Ok(Err(_)) | Err(_) => {}
     }
     Ok(outcome(previous))
 }
 
-/// Wait (up to [`ROLLBACK_WAIT`]) for a guard that fired to finish its
-/// rollback, then read what is active.
-fn wait_for_guard(
+/// A guard fired: wait for its rollback, then say what it restored.
+/// `previous` not active means it didn't ([`Outcome::NotRestored`]).
+fn by_guard(
     activator: &dyn Activator,
     exec: &dyn Executor,
-    guard: &Guard,
+    guard: &mut Guard,
     unit: &Unit,
+    previous: StorePath,
     retry: Duration,
-) -> Result<Option<StorePath>, ActivateError> {
+    unconfirmed: bool,
+) -> Result<Outcome, ActivateError> {
+    wait_for_guard(exec, guard, retry)?;
+    let current = activator.current(unit)?;
+    Ok(if current.as_ref() == Some(&previous) {
+        Outcome::RolledBackByGuard {
+            previous,
+            unconfirmed,
+        }
+    } else {
+        Outcome::NotRestored {
+            previous,
+            current,
+            guard: guard.name.clone(),
+        }
+    })
+}
+
+/// Wait (up to [`ROLLBACK_WAIT`]) for a guard that fired to finish its
+/// rollback. It stays [`Guard::fired`] if it doesn't.
+fn wait_for_guard(
+    exec: &dyn Executor,
+    guard: &mut Guard,
+    retry: Duration,
+) -> Result<(), ActivateError> {
+    guard.status = Status::Fired;
     let until = Instant::now() + ROLLBACK_WAIT;
     while Instant::now() < until {
         match guard.state(exec) {
-            Ok(GuardState::Finished) => break,
+            Ok(GuardState::Finished) => {
+                guard.saw(GuardState::Finished);
+                break;
+            }
             Ok(_) => {}
             Err(e) if e.is_unreachable() => {}
             Err(e) => return Err(e),
         }
         thread::sleep(retry);
     }
-    activator.current(unit)
+    Ok(())
+}
+
+/// Wait until every guard in `left` is gone: stopped, or fired and
+/// finished. A guard left on the target restores its generation when it
+/// fires, so whoever applies another generation first waits for it (the
+/// agent, running beside it). Gives up a grace and [`ROLLBACK_WAIT`] past
+/// the latest deadline; whether they all went.
+pub fn wait_until_gone(exec: &dyn Executor, left: &mut [Guard], retry: Duration) -> bool {
+    let Some(latest) = left.iter().map(Guard::deadline).max() else {
+        return true;
+    };
+    let until = latest + FIRE_GRACE + ROLLBACK_WAIT;
+    loop {
+        for guard in left.iter_mut().filter(|g| g.left()) {
+            if let Ok(GuardState::Finished) = guard.state(exec) {
+                guard.saw(GuardState::Finished);
+            }
+        }
+        if !left.iter().any(Guard::left) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(retry);
+    }
 }
 
 #[cfg(test)]
@@ -927,10 +1258,32 @@ mod tests {
         lines.iter().any(|l| l.ends_with(&format!("--set {to}")))
     }
 
-    /// What `undo` runs on a NixOS target whose first guard (armed with
-    /// `window`) hadn't fired: arm the fresh guard, stop the first, roll
-    /// back, stop the fresh one.
-    fn undo_lines(window: u64) -> Vec<String> {
+    /// `lines` with every `--on-active=<n>s` read as `--on-active=Ns`: the
+    /// fresh guard's window is the first's time left plus a window, which
+    /// depends on how long the test took.
+    fn norm(lines: Vec<String>) -> Vec<String> {
+        lines
+            .into_iter()
+            .map(|l| match l.split_once("--on-active=") {
+                Some((head, tail)) => {
+                    let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                    format!("{head}--on-active=N{rest}")
+                }
+                None => l,
+            })
+            .collect()
+    }
+
+    /// The `--on-active` seconds `line` arms its timer with.
+    fn on_active(line: &str) -> u64 {
+        let tail = line.split_once("--on-active=").unwrap().1;
+        tail[..tail.find('s').unwrap()].parse().unwrap()
+    }
+
+    /// What `undo` runs on a NixOS target whose first guard hadn't fired:
+    /// arm the fresh guard, stop the first, roll back, stop the fresh one
+    /// (`--on-active` read through [`norm`]).
+    fn undo_lines() -> Vec<String> {
         let old = StorePath::new(OLD).unwrap();
         let nix_env = old.join("sw/bin/nix-env");
         let arm = Guard::arm_command(
@@ -939,10 +1292,10 @@ mod tests {
             "jacquard-guard-1-undo",
             &old,
             Some(&nix_env),
-            Duration::from_secs(window),
+            Duration::from_secs(1),
         )
         .unwrap();
-        vec![
+        norm(vec![
             format!("test -x {nix_env}"),
             arm.join(" "),
             "systemctl stop jacquard-guard-1.timer".into(),
@@ -952,7 +1305,7 @@ mod tests {
             switch(OLD),
             "systemctl stop jacquard-guard-1-undo.timer".into(),
             "systemctl is-active jacquard-guard-1-undo.service".into(),
-        ]
+        ])
     }
 
     #[test]
@@ -1016,7 +1369,9 @@ mod tests {
     fn happy_path_settles_verifies_then_disarms() {
         let fake = target(OLD, "running");
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(90)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(90))
+            .unwrap()
+            .outcome;
         assert!(
             matches!(&out, Outcome::Activated { previous, .. } if previous.as_str() == OLD),
             "{out:?}"
@@ -1076,7 +1431,9 @@ mod tests {
         let a = Nixos::new(&fake, Duration::from_secs(1));
         let mut o = opts(90);
         o.settle = Duration::from_millis(200);
-        let out = guarded_activate(&a, &fake, &system(), &new(), &o).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &o)
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
         let waited = checked.get().unwrap() - confirmed.get().unwrap();
         assert!(waited >= o.settle, "{waited:?}");
@@ -1104,15 +1461,17 @@ mod tests {
     }
 
     #[test]
-    fn an_unhealthy_generation_is_rolled_back_with_the_guard_armed() {
+    fn an_unhealthy_generation_is_rolled_back_under_a_fresh_guard() {
         let fake = target(OLD, "degraded");
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(90)).unwrap();
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(90)).unwrap();
+        let out = g.outcome;
         assert!(
             matches!(&out, Outcome::Unhealthy { previous, why, rolled_back: true, .. }
                 if previous.as_str() == OLD && why.contains("jacquard-fails.service")),
             "{out:?}"
         );
+        assert!(g.left.is_empty(), "{:?}", g.left);
         let mut want = vec![
             "readlink /run/current-system".to_owned(),
             "systemctl is-system-running".into(),
@@ -1120,15 +1479,17 @@ mod tests {
         ];
         // The rollback, under a fresh guard armed before the first is
         // stopped.
-        want.extend(undo_lines(90));
-        assert_eq!(fake.lines()[6..], want);
+        want.extend(undo_lines());
+        assert_eq!(norm(fake.lines())[6..], want);
 
         // rollback = never: reported unhealthy, left in place, disarmed.
         let fake = target(OLD, "degraded");
         let a = Nixos::new(&fake, Duration::from_secs(1));
         let mut never = opts(90);
         never.rollback_on_failure = false;
-        let out = guarded_activate(&a, &fake, &system(), &new(), &never).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &never)
+            .unwrap()
+            .outcome;
         assert!(
             matches!(
                 out,
@@ -1162,13 +1523,15 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(1)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(1))
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::Unreachable { .. }), "{out:?}");
         assert!(!fake.lines().iter().any(|l| l.contains(" stop ")));
     }
 
     #[test]
-    fn failed_switch_rolls_back_with_the_guard_armed_then_disarms() {
+    fn a_failed_switch_is_rolled_back_under_a_fresh_guard_then_both_are_stopped() {
         let fake = Fake::new(|argv| match argv[0].as_str() {
             "readlink" => ok(&format!("{OLD}\n")),
             "systemd-run" if argv.iter().any(|a| a.starts_with(NEW)) => exit(4, "unit foo failed"),
@@ -1176,12 +1539,20 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(90)).unwrap();
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(90)).unwrap();
+        let out = g.outcome;
         assert!(
             matches!(&out, Outcome::Failed { rolled_back: true, error, .. } if error.contains("unit foo failed")),
             "{out:?}"
         );
-        assert_eq!(fake.lines()[6..], undo_lines(90));
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        let lines = fake.lines();
+        assert_eq!(norm(lines.clone())[6..], undo_lines());
+        // The fresh guard fires no earlier than a full window after the
+        // first's deadline: its window is the first's time left (just
+        // under 90 s) plus 90 s.
+        let fresh = on_active(&lines[7]);
+        assert!((178..=180).contains(&fresh), "{}", lines[7]);
     }
 
     #[test]
@@ -1199,7 +1570,9 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0))
+            .unwrap()
+            .outcome;
         assert!(
             matches!(&out, Outcome::Unreachable { previous, .. } if previous.as_str() == OLD),
             "{out:?}"
@@ -1228,7 +1601,9 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60))
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
         let stops = fake.lines().iter().filter(|l| l.contains("stop")).count();
         assert_eq!(stops, 3);
@@ -1259,7 +1634,9 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60))
+            .unwrap()
+            .outcome;
         assert!(
             matches!(&out, Outcome::Activated { report, .. }
                 if report.log.contains("connection dropped")),
@@ -1297,9 +1674,11 @@ mod tests {
                 _ => ok(""),
             });
             let a = Nixos::new(&fake, Duration::from_secs(1));
-            let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+            let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0))
+                .unwrap()
+                .outcome;
             assert!(
-                matches!(&out, Outcome::RolledBackByGuard { current: Some(c), .. } if c.as_str() == OLD),
+                matches!(&out, Outcome::RolledBackByGuard { previous, unconfirmed: false } if previous.as_str() == OLD),
                 "{out:?}"
             );
             let lines = fake.lines();
@@ -1309,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn an_activation_that_ended_without_taking_is_rolled_back_with_the_guard_armed() {
+    fn an_activation_that_ended_without_taking_is_rolled_back_under_a_fresh_guard() {
         // NixOS: the switch reported success, the guard can't have fired
         // yet, and /run/current-system is still OLD.
         let fake = Fake::new(|argv| match argv[0].as_str() {
@@ -1318,15 +1697,17 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60))
+            .unwrap()
+            .outcome;
         assert!(
             matches!(&out, Outcome::Failed { rolled_back: true, error, .. }
                 if error.contains("isn't active after the activation")),
             "{out:?}"
         );
         let mut want = vec!["readlink /run/current-system".to_owned()];
-        want.extend(undo_lines(60));
-        assert_eq!(fake.lines()[6..], want);
+        want.extend(undo_lines());
+        assert_eq!(norm(fake.lines())[6..], want);
 
         // rollback = never: reported failed, left as it is.
         let mut never = opts(60);
@@ -1337,7 +1718,9 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &never).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &never)
+            .unwrap()
+            .outcome;
         assert!(
             matches!(
                 out,
@@ -1450,7 +1833,9 @@ mod tests {
         let a = crate::Darwin::new(&fake, Duration::from_secs(1));
         let mut o = opts(60);
         o.kind = GuardKind::Launchd;
-        let out = guarded_activate(&a, &fake, &darwin, &StorePath::new(D1).unwrap(), &o).unwrap();
+        let out = guarded_activate(&a, &fake, &darwin, &StorePath::new(D1).unwrap(), &o)
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
         let lines = fake.lines();
         assert!(!rolled_back_by_us(&lines, D0), "{lines:#?}");
@@ -1491,7 +1876,9 @@ mod tests {
         let a = crate::Darwin::new(&fake, Duration::from_secs(1));
         let mut o = opts(0);
         o.kind = GuardKind::Launchd;
-        let out = guarded_activate(&a, &fake, &darwin, &StorePath::new(D1).unwrap(), &o).unwrap();
+        let out = guarded_activate(&a, &fake, &darwin, &StorePath::new(D1).unwrap(), &o)
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::RolledBackByGuard { .. }), "{out:?}");
         let lines = fake.lines();
         assert!(!rolled_back_by_us(&lines, D0), "{lines:#?}");
@@ -1518,7 +1905,7 @@ mod tests {
         };
         // Close to the deadline: left to fire, not removed.
         let fake = Fake::new(|_| ok(""));
-        assert_eq!(guard(&fake, 3).disarm(&fake).unwrap(), GuardState::Running);
+        assert_eq!(guard(&fake, 1).disarm(&fake).unwrap(), GuardState::Running);
         // Only the arm (its nix-env, then the submit).
         assert_eq!(fake.lines().len(), 2);
         // A removal whose answer was lost: the retry finds no job, which
@@ -1544,6 +1931,8 @@ mod tests {
         const H0: &str = "/nix/store/h0-home-manager-generation";
         const H1: &str = "/nix/store/h1-home-manager-generation";
         let fake = Fake::new(|argv| match argv[0].as_str() {
+            "id" => ok("1000\n"),
+            "loginctl" => ok("yes\n"),
             "printenv" => ok("/home/vg\n"),
             "readlink" => ok(&format!("{H0}\n")),
             "systemctl" if argv[2] == "is-active" => inactive(),
@@ -1552,7 +1941,9 @@ mod tests {
         let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
         let mut o = opts(60);
         o.kind = GuardKind::SystemdUser;
-        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o).unwrap();
+        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o)
+            .unwrap()
+            .outcome;
         assert!(
             matches!(
                 &out,
@@ -1564,8 +1955,17 @@ mod tests {
             "{out:?}"
         );
         let lines = fake.lines();
+        // Lingering is checked before the user timer is armed.
         assert_eq!(
-            lines[3..6],
+            lines[2..4],
+            ["id -u", "loginctl show-user 1000 --property=Linger --value"]
+        );
+        assert!(
+            lines[4].starts_with("systemd-run --user --unit=jacquard-guard-1 "),
+            "{lines:#?}"
+        );
+        assert_eq!(
+            lines[5..8],
             [
                 format!("{H1}/activate"),
                 "printenv HOME".into(),
@@ -1576,11 +1976,11 @@ mod tests {
         // nix-env: activate sets home-manager's profile), then the fresh
         // guard stopped.
         assert!(
-            lines[6].starts_with("systemd-run --user --unit=jacquard-guard-1-undo"),
+            lines[8].starts_with("systemd-run --user --unit=jacquard-guard-1-undo"),
             "{lines:#?}"
         );
         assert_eq!(
-            lines[7..],
+            lines[9..],
             [
                 "systemctl --user stop jacquard-guard-1.timer".to_owned(),
                 "systemctl --user is-active jacquard-guard-1.service".into(),
@@ -1606,6 +2006,8 @@ mod tests {
         let fired = Rc::new(Cell::new(false));
         let (s, f) = (Rc::clone(&switched), Rc::clone(&fired));
         let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "id" => ok("1000\n"),
+            "loginctl" => ok("yes\n"),
             "printenv" => ok("/home/vg\n"),
             "readlink" => ok(&format!("{}\n", if s.get() && !f.get() { H1 } else { H0 })),
             a if a == format!("{H1}/activate") => {
@@ -1623,9 +2025,12 @@ mod tests {
         let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
         let mut o = opts(1);
         o.kind = GuardKind::SystemdUser;
-        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o).unwrap();
+        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o)
+            .unwrap()
+            .outcome;
+        // Reverted whether or not the activation succeeded, and said so.
         assert!(
-            matches!(&out, Outcome::RolledBackByGuard { current: Some(c), .. } if c.as_str() == H0),
+            matches!(&out, Outcome::RolledBackByGuard { previous, unconfirmed: true } if previous.as_str() == H0),
             "{out:?}"
         );
         let lines = fake.lines();
@@ -1733,7 +2138,9 @@ mod tests {
         let a = crate::Darwin::new(&fake, Duration::from_secs(1));
         let mut o = opts(60);
         o.kind = GuardKind::Launchd;
-        let out = guarded_activate(&a, &fake, &darwin, &to, &o).unwrap();
+        let out = guarded_activate(&a, &fake, &darwin, &to, &o)
+            .unwrap()
+            .outcome;
         assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
         let lines = fake.lines();
         assert_eq!(
@@ -1838,7 +2245,9 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0))
+            .unwrap()
+            .outcome;
         assert!(
             matches!(
                 &out,
@@ -1849,7 +2258,7 @@ mod tests {
             ),
             "{out:?}"
         );
-        assert_eq!(fake.lines()[6..], undo_lines(0));
+        assert_eq!(norm(fake.lines())[6..], undo_lines());
     }
 
     #[test]
@@ -1867,9 +2276,11 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0))
+            .unwrap()
+            .outcome;
         assert!(
-            matches!(&out, Outcome::RolledBackByGuard { current: Some(c), .. } if c.as_str() == OLD),
+            matches!(&out, Outcome::RolledBackByGuard { previous, unconfirmed: false } if previous.as_str() == OLD),
             "{out:?}"
         );
         let lines = fake.lines();
@@ -1899,14 +2310,638 @@ mod tests {
             _ => ok(""),
         });
         let a = Nixos::new(&fake, Duration::from_secs(1));
-        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        let out = &g.outcome;
         assert!(
-            matches!(&out, Outcome::Interrupted { previous, guard, error }
-                if previous.as_str() == OLD && guard == "jacquard-guard-1"
-                    && error.contains("readlink: not found")),
+            matches!(out, Outcome::Interrupted { previous, error }
+                if previous.as_str() == OLD && error.contains("readlink: not found")),
             "{out:?}"
         );
+        assert_eq!(names(&g.left), ["jacquard-guard-1"]);
+        assert!(!g.left[0].fired() && g.left[0].note().is_none());
+        let old = StorePath::new(OLD).unwrap();
+        assert!(
+            g.left[0].left_line(&old).starts_with(&format!(
+                "the guard jacquard-guard-1 stays armed and restores {OLD}"
+            )),
+            "{}",
+            g.left[0].left_line(&old)
+        );
         assert!(!fake.lines().iter().any(|l| l.contains(" stop ")));
+    }
+
+    fn names(guards: &[Guard]) -> Vec<&str> {
+        guards.iter().map(Guard::name).collect()
+    }
+
+    /// A NixOS target whose switch to NEW fails, answering the rest with
+    /// `respond` first (`None`: the usual answers).
+    fn failing_switch(
+        respond: impl Fn(&[String]) -> Option<Result<crate::ExecOutput, ExecError>> + 'static,
+    ) -> Fake {
+        Fake::new(move |argv| {
+            if let Some(r) = respond(argv) {
+                return r;
+            }
+            match argv[0].as_str() {
+                "readlink" => ok(&format!("{OLD}\n")),
+                "systemd-run" if argv.iter().any(|a| a.starts_with(NEW)) => {
+                    exit(4, "unit foo failed")
+                }
+                "systemctl" if argv[1] == "is-active" => inactive(),
+                _ => ok(""),
+            }
+        })
+    }
+
+    #[test]
+    fn a_target_lost_right_after_the_fresh_arm_leaves_both_guards_a_window_apart() {
+        // The switch fails; the fresh guard is armed; then the target is
+        // gone. Both stay armed, and the fresh one can't fire until a full
+        // window after the first's deadline.
+        let armed = Rc::new(Cell::new(false));
+        let a2 = Rc::clone(&armed);
+        let fake = failing_switch(move |argv| {
+            if a2.get() {
+                return Some(unreachable());
+            }
+            if argv[0] == "systemd-run" && argv[1].ends_with("-undo") {
+                a2.set(true);
+            }
+            None
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(1)).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::Unreachable { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(
+            names(&g.left),
+            ["jacquard-guard-1", "jacquard-guard-1-undo"]
+        );
+        assert!(g.left[1].deadline() >= g.left[0].deadline() + Duration::from_secs(1));
+        assert!(g.left.iter().all(|g| !g.fired()));
+    }
+
+    #[test]
+    fn a_first_guard_that_cant_be_stopped_is_reported_with_the_fresh_one() {
+        // `systemctl stop` fails for another reason than "not loaded": the
+        // first may still be armed, the fresh one is. Both are named, and
+        // neither is said to have fired.
+        let fake = failing_switch(|argv| {
+            (argv[0] == "systemctl" && argv[1] == "stop" && argv[2] == "jacquard-guard-1.timer")
+                .then(|| exit(1, "Failed to connect to bus"))
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::Interrupted { error, .. } if error.contains("Failed to connect to bus")),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(
+            names(&g.left),
+            ["jacquard-guard-1", "jacquard-guard-1-undo"]
+        );
+        assert!(g.left[0].note().unwrap().contains("stopping it failed"));
+        let old = StorePath::new(OLD).unwrap();
+        assert!(g.left[0].left_line(&old).contains("may still be armed"));
+        assert!(g.left[1].left_line(&old).contains("stays armed"));
+        assert!(!rolled_back_by_us(&fake.lines(), OLD));
+    }
+
+    #[test]
+    fn a_fresh_arm_whose_answer_was_lost_counts_as_armed() {
+        // The first arm of the fresh guard reaches the target but its
+        // answer doesn't come back; the retry finds the timer there.
+        let tries = Rc::new(Cell::new(0));
+        let t = Rc::clone(&tries);
+        let fake = failing_switch(move |argv| {
+            if argv[0] == "systemd-run" && argv[1].ends_with("-undo") {
+                t.set(t.get() + 1);
+                return Some(if t.get() == 1 {
+                    unreachable()
+                } else {
+                    exit(
+                        1,
+                        "Failed to start transient timer unit: Unit jacquard-guard-1-undo.timer already exists.",
+                    )
+                });
+            }
+            (argv[0] == "systemctl"
+                && argv[2] == "jacquard-guard-1-undo.timer"
+                && argv[1] == "is-active")
+                .then(|| state("active"))
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(
+                g.outcome,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        assert_eq!(tries.get(), 2);
+        assert!(rolled_back_by_us(&fake.lines(), OLD));
+
+        // A failed arm with no timer of its name is an error, the first
+        // guard left armed.
+        let fake = failing_switch(|argv| {
+            (argv[0] == "systemd-run" && argv[1].ends_with("-undo"))
+                .then(|| exit(1, "Failed to start transient timer unit: Access denied"))
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::Interrupted { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(names(&g.left), ["jacquard-guard-1"]);
+    }
+
+    #[test]
+    fn a_fresh_guard_that_cant_be_stopped_after_the_first_fired_is_reported() {
+        let fake = failing_switch(|argv| {
+            match (
+                argv[0].as_str(),
+                argv.get(1).map(String::as_str),
+                argv.get(2).map(String::as_str),
+            ) {
+                ("systemctl", Some("stop"), Some("jacquard-guard-1.timer")) => {
+                    Some(exit(5, "Unit jacquard-guard-1.timer not loaded."))
+                }
+                ("systemctl", Some("stop"), Some("jacquard-guard-1-undo.timer")) => {
+                    Some(exit(1, "Failed to connect to bus"))
+                }
+                _ => None,
+            }
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::RolledBackByGuard { previous, .. } if previous.as_str() == OLD),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(names(&g.left), ["jacquard-guard-1-undo"]);
+        assert!(
+            g.left[0]
+                .note()
+                .unwrap()
+                .contains("Failed to connect to bus")
+        );
+        assert!(!rolled_back_by_us(&fake.lines(), OLD));
+    }
+
+    #[test]
+    fn a_fresh_guard_that_cant_be_stopped_after_the_rollback_is_reported() {
+        // The deployer's rollback worked; the last stop doesn't: the
+        // outcome stands, and the fresh guard is said to stay armed.
+        let fake = failing_switch(|argv| {
+            (argv[0] == "systemctl"
+                && argv[1] == "stop"
+                && argv[2] == "jacquard-guard-1-undo.timer")
+                .then(|| exit(1, "Failed to connect to bus"))
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(
+                g.outcome,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{:?}",
+            g.outcome
+        );
+        assert!(rolled_back_by_us(&fake.lines(), OLD));
+        assert_eq!(names(&g.left), ["jacquard-guard-1-undo"]);
+        let line = g.left[0].left_line(&StorePath::new(OLD).unwrap());
+        assert!(
+            line.contains("may still be armed (stopping it failed"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_fresh_guard_firing_during_the_rollback_is_waited_for() {
+        // The deployer's rollback outlasts the fresh guard's window: its
+        // stop finds it running, then finished.
+        let polls = Rc::new(Cell::new(0));
+        let p = Rc::clone(&polls);
+        let fake = failing_switch(move |argv| {
+            if argv[0] != "systemctl"
+                || !argv
+                    .get(2)
+                    .is_some_and(|u| u.starts_with("jacquard-guard-1-undo"))
+            {
+                return None;
+            }
+            Some(match argv[1].as_str() {
+                "stop" => ok(""),
+                _ if argv[2].ends_with(".timer") => inactive(),
+                _ => {
+                    p.set(p.get() + 1);
+                    state(if p.get() < 3 {
+                        "activating"
+                    } else {
+                        "inactive"
+                    })
+                }
+            })
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(
+                g.outcome,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        assert_eq!(polls.get(), 3);
+    }
+
+    #[test]
+    fn a_guard_that_fires_and_then_errors_is_never_said_to_stay_armed() {
+        // Past its deadline the guard reads running; then systemctl stops
+        // answering. The deployer stops with the guard fired, and says so.
+        let polls = Cell::new(0);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemctl" if argv[1] == "is-active" => {
+                polls.set(polls.get() + 1);
+                match polls.get() {
+                    1 => inactive(),          // the timer
+                    2 => state("activating"), // its service: fired
+                    _ => ok(""),              // no answer
+                }
+            }
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::Interrupted { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(names(&g.left), ["jacquard-guard-1"]);
+        assert!(g.left[0].fired());
+        let line = g.left[0].left_line(&StorePath::new(OLD).unwrap());
+        assert!(
+            line.contains("fired") && !line.contains("stays armed"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn rollback_never_with_a_guard_that_fired() {
+        // rollback = never and the switch failed, but the guard fired
+        // before it could be stopped: rolled back by the guard if the
+        // previous generation is active, else not restored.
+        for (after, restored) in [(OLD, true), (NEW, false)] {
+            let reads = Cell::new(0);
+            let fake = failing_switch(move |argv| match argv[0].as_str() {
+                // The generation before, then what the guard left.
+                "readlink" => {
+                    reads.set(reads.get() + 1);
+                    Some(ok(&format!(
+                        "{}\n",
+                        if reads.get() == 1 { OLD } else { after }
+                    )))
+                }
+                "systemctl" if argv[1] == "stop" => {
+                    Some(exit(5, "Unit jacquard-guard-1.timer not loaded."))
+                }
+                _ => None,
+            });
+            let a = Nixos::new(&fake, Duration::from_secs(1));
+            let mut never = opts(60);
+            never.rollback_on_failure = false;
+            let g = guarded_activate(&a, &fake, &system(), &new(), &never).unwrap();
+            if restored {
+                assert!(
+                    matches!(&g.outcome, Outcome::RolledBackByGuard { previous, unconfirmed: false } if previous.as_str() == OLD),
+                    "{:?}",
+                    g.outcome
+                );
+            } else {
+                assert!(
+                    matches!(&g.outcome, Outcome::NotRestored { previous, current: Some(c), guard }
+                        if previous.as_str() == OLD && c.as_str() == NEW && guard == "jacquard-guard-1"),
+                    "{:?}",
+                    g.outcome
+                );
+            }
+            let lines = fake.lines();
+            assert!(!lines.iter().any(|l| l.contains("-undo")), "{lines:#?}");
+            assert!(g.left.is_empty());
+        }
+    }
+
+    const H0: &str = "/nix/store/h0-home-manager-generation";
+    const H1: &str = "/nix/store/h1-home-manager-generation";
+
+    fn hm() -> Unit {
+        serde_json::from_str(r#"{"id":"home","kind":"home-manager","user":"vg"}"#).unwrap()
+    }
+
+    fn hm_opts(window: u64) -> GuardOptions {
+        GuardOptions {
+            kind: GuardKind::SystemdUser,
+            ..opts(window)
+        }
+    }
+
+    #[test]
+    fn home_manager_is_refused_where_lingering_is_off() {
+        for linger in ["no\n", ""] {
+            let fake = Fake::new(move |argv| match argv[0].as_str() {
+                "id" => ok("1000\n"),
+                "loginctl" => ok(linger),
+                "printenv" => ok("/home/vg\n"),
+                "readlink" => ok(&format!("{H0}\n")),
+                _ => ok(""),
+            });
+            let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
+            let err =
+                guarded_activate(&a, &fake, &hm(), &StorePath::new(H1).unwrap(), &hm_opts(60))
+                    .unwrap_err();
+            assert!(
+                matches!(&err, ActivateError::NoLinger { uid, .. } if uid == "1000"),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("loginctl enable-linger"), "{err}");
+            // Nothing armed, nothing activated.
+            let lines = fake.lines();
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.starts_with("systemd-run") || l.contains("/activate")),
+                "{lines:#?}"
+            );
+        }
+        // A uid that isn't one is an error, not a guess.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "id" => ok("vg; rm -rf\n"),
+            _ => ok(""),
+        });
+        assert!(check_linger(&fake).is_err());
+        assert_eq!(fake.lines(), ["id -u"]);
+    }
+
+    #[test]
+    fn a_home_manager_guard_lost_with_the_user_manager_is_not_reported_as_a_rollback() {
+        // Lingering was turned off after the check (or the manager
+        // restarted): the timer is gone when the deployer reconnects, and
+        // current-home still reads H1. Nothing rolled back, and it says so.
+        let switched = Cell::new(false);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "id" => ok("1000\n"),
+            "loginctl" => ok("yes\n"),
+            "printenv" => ok("/home/vg\n"),
+            "readlink" => ok(&format!("{}\n", if switched.get() { H1 } else { H0 })),
+            a if a == format!("{H1}/activate") => {
+                switched.set(true);
+                unreachable()
+            }
+            "systemctl" if argv[2] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
+        let g =
+            guarded_activate(&a, &fake, &hm(), &StorePath::new(H1).unwrap(), &hm_opts(1)).unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::NotRestored { previous, current: Some(c), .. }
+                if previous.as_str() == H0 && c.as_str() == H1),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+    }
+
+    #[test]
+    fn an_unconfirmed_home_manager_generation_is_rolled_back_past_the_grace() {
+        // The connection dropped; current-home reads H1, nothing confirms
+        // it, and the guard still hasn't fired a grace past its deadline
+        // (its timer stays loaded): the deployer rolls back itself.
+        let switched = Cell::new(false);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "id" => ok("1000\n"),
+            "loginctl" => ok("yes\n"),
+            "printenv" => ok("/home/vg\n"),
+            "readlink" => ok(&format!("{}\n", if switched.get() { H1 } else { H0 })),
+            a if a == format!("{H1}/activate") => {
+                switched.set(true);
+                unreachable()
+            }
+            a if a == format!("{H0}/activate") => {
+                switched.set(false);
+                ok("")
+            }
+            "systemctl" if argv[2] == "is-active" && argv[3] == "jacquard-guard-1.timer" => {
+                state("active")
+            }
+            "systemctl" if argv[2] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
+        let g =
+            guarded_activate(&a, &fake, &hm(), &StorePath::new(H1).unwrap(), &hm_opts(1)).unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::Failed { rolled_back: true, error, .. }
+                if error.contains("nothing on the target confirms it finished")),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        let lines = fake.lines();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("systemd-run --user --unit=jacquard-guard-1-undo")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| *l == format!("{H0}/activate")),
+            "{lines:#?}"
+        );
+    }
+
+    const D0: &str = "/nix/store/d0-darwin-system";
+    const D1: &str = "/nix/store/d1-darwin-system";
+
+    fn darwin() -> Unit {
+        serde_json::from_str(r#"{"id":"system","kind":"darwin"}"#).unwrap()
+    }
+
+    fn launchd_opts(window: u64) -> GuardOptions {
+        GuardOptions {
+            kind: GuardKind::Launchd,
+            ..opts(window)
+        }
+    }
+
+    #[test]
+    fn launchd_rolls_back_under_a_second_label() {
+        // darwin's activate fails: a fresh job under its own label, the
+        // first removed, the rollback, the fresh one removed.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{D0}\n")),
+            a if a == format!("{D1}/activate") => exit(1, "activation failed"),
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(
+            &a,
+            &fake,
+            &darwin(),
+            &StorePath::new(D1).unwrap(),
+            &launchd_opts(60),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                g.outcome,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        let lines = fake.lines();
+        let at = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap();
+        let fresh = at("launchctl submit -l jacquard-guard-1-undo ");
+        let first_removed = lines
+            .iter()
+            .position(|l| l == "launchctl remove jacquard-guard-1")
+            .unwrap();
+        let rolled = lines
+            .iter()
+            .position(|l| *l == format!("{D0}/activate"))
+            .unwrap();
+        let fresh_removed = at("launchctl remove jacquard-guard-1-undo");
+        assert!(
+            fresh < first_removed && first_removed < rolled && rolled < fresh_removed,
+            "{lines:#?}"
+        );
+        // The fresh job sleeps the first's time left plus a window.
+        let sleep: u64 = lines[fresh]
+            .split_once("sleep ")
+            .unwrap()
+            .1
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((118..=120).contains(&sleep), "{}", lines[fresh]);
+    }
+
+    #[test]
+    fn a_launchd_guard_too_close_to_remove_is_left_to_fire_and_the_fresh_one_removed() {
+        // The activation fails just inside the first job's last
+        // 2 × margin: it is left to fire (never removed, which would kill
+        // its rollback part-way); the fresh one, a window later, is.
+        let listed = Cell::new(0);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{D0}\n")),
+            a if a == format!("{D1}/activate") => {
+                thread::sleep(Duration::from_millis(1100));
+                exit(1, "activation failed")
+            }
+            "launchctl" if argv[1] == "list" => {
+                listed.set(listed.get() + 1);
+                if listed.get() < 2 {
+                    ok("")
+                } else {
+                    exit(113, "Could not find service")
+                }
+            }
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(
+            &a,
+            &fake,
+            &darwin(),
+            &StorePath::new(D1).unwrap(),
+            &launchd_opts(2),
+        )
+        .unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::RolledBackByGuard { previous, .. } if previous.as_str() == D0),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        let lines = fake.lines();
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l == "launchctl remove jacquard-guard-1"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "launchctl remove jacquard-guard-1-undo"),
+            "{lines:#?}"
+        );
+        assert!(!rolled_back_by_us(&lines, D0), "{lines:#?}");
+    }
+
+    #[test]
+    fn waiting_until_the_guards_are_gone() {
+        // A guard left armed reads pending while its timer is loaded, then
+        // runs, then is gone.
+        // is-active's answers in turn: timer, service per look.
+        let answers = ["active", "inactive", "inactive", "activating"];
+        let polls = Rc::new(Cell::new(0));
+        let p = Rc::clone(&polls);
+        let fake = Fake::new(move |argv| match argv[1].as_str() {
+            "is-active" => {
+                p.set(p.get() + 1);
+                state(answers.get(p.get() - 1).copied().unwrap_or("inactive"))
+            }
+            _ => ok(""),
+        });
+        let mut left = vec![
+            Guard::arm(
+                &fake,
+                GuardKind::Systemd,
+                &system(),
+                "g",
+                &StorePath::new(OLD).unwrap(),
+                Duration::from_secs(60),
+            )
+            .unwrap(),
+        ];
+        assert!(wait_until_gone(&fake, &mut left, Duration::from_millis(1)));
+        assert!(!left[0].left());
+        // Pending, running, then gone: three looks of two answers each.
+        assert_eq!(polls.get(), 6);
+        assert!(wait_until_gone(&fake, &mut [], Duration::from_millis(1)));
     }
 
     #[test]

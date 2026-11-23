@@ -178,5 +178,9 @@ pkgs.testers.runNixOSTest {
           assert current() == "${v2}", current()
           target.succeed('test "$(readlink -e /nix/var/nix/profiles/system)" = ${v2}')
           target.succeed("grep -qx v2 /etc/jacquard-test")
+          # Both guards were stopped: the first before the rollback, the
+          # fresh one after it. None is left to restore v2 once more.
+          assert "left      " not in out, out
+          target.fail("systemctl list-timers --all --no-legend | grep jacquard-guard")
     '';
 }
