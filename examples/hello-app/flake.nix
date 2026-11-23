@@ -20,7 +20,7 @@
         default = hello-server;
       });
 
-      # How it runs: the manifest (DESIGN.md §5).
+      # How it runs: the manifest (DESIGN.md §3).
       jacquardApps.hello = import ./jacquard.nix;
     };
 }

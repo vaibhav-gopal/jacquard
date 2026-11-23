@@ -1,0 +1,2 @@
+{"batch":"01a2078e-5532-7625-af23-38e01bebe0e8","after":"01a206b0-a821-718f-9629-0f1d5c0ea172","author":"user","at":1795423098161,"message":"trusts agent:hub-worker at trusted"}
+{"op":"trust.set","agent":"agent:hub-worker","grant":{"trust":"trusted"}}

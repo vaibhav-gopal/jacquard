@@ -1,0 +1,14 @@
+{"batch":"01a20791-49d4-724f-8068-ba327e2f711d","after":"01a2078e-edb9-7717-83e0-984c6bfb1dba","author":"agent:hub-worker","at":1795423291860,"message":"The remodel's second removal (the user's decision of 2026-11-23): jacquard-activate (activators, the connectivity guard, executors, quoting), `jacquard deploy`, the layer module, and the push-deploy and app-deploy VM tests. (from a hub worker)"}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39db78e2453d","reason":"Removed with jacquard-activate: Clan deploys and activates machines."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39dcc303cc37","reason":"Removed with jacquard-activate (it quoted argv for ssh)."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39dec329859b","reason":"Removed with jacquard-activate: `clan machines update` activates systems."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39e14f3ec892","reason":"Planned; the app activator is gone. Routes become Clan's `endpoints.hosts` export in phase 2 (mkClanService)."}
+{"op":"node.retire","id":"01a15f4e-b08d-72f2-9982-0014894adbc9","reason":"Planned; the app activator is gone. Names come from Clan's endpoints export and its DNS in phase 2."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39df9a0d1e01","reason":"Removed with jacquard-activate: an app's systemd units become part of the machine's NixOS configuration through Clan (phase 2), activated with it."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39e292172e49","reason":"Removed with jacquard-activate. Clan deploys; safe activation is Clan's and NixOS's concern."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39e3f34d3af3","reason":"Removed with the agent and jacquard-activate."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39d95289f524","reason":"crates/jacquard-activate removed."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e","reason":"nix/modules/layer.nix (agent plus app host) removed: no agent, and Clan's inventory places apps."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39cf015b5d45","reason":"Planned; no agent or app host to install on darwin."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39ccb38f9cc8","reason":"No modules left; phase 2's Clan service is a library function (jacquard.lib.mkClanService), not a module of Jacquard's own."}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-39fafc18cbcc","reason":"`jacquard deploy` removed; `clan machines update` deploys."}

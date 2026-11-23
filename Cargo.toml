@@ -5,32 +5,21 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"  # MSRV (rusqlite 0.43 fits it; let-chains); dev toolchain pinned in rust-toolchain.toml
+rust-version = "1.89"  # MSRV (let-chains); dev toolchain pinned in rust-toolchain.toml
 publish = false
 license = "GPL-3.0-only OR LicenseRef-Royalty-Free-1.0 OR LicenseRef-Commercial-1.0"
 repository = "https://github.com/vaibhav-gopal/jacquard"
 
 [workspace.dependencies]
 # internal
-jacquard-plan = { path = "crates/jacquard-plan" }
 jacquard-nix = { path = "crates/jacquard-nix" }
-jacquard-git = { path = "crates/jacquard-git" }
-jacquard-tailscale = { path = "crates/jacquard-tailscale" }
-jacquard-activate = { path = "crates/jacquard-activate" }
-jacquard-api = { path = "crates/jacquard-api" }
-jacquard-controller = { path = "crates/jacquard-controller" }
-jacquard-agent = { path = "crates/jacquard-agent" }
 
 # external
 clap = { version = "4", features = ["derive", "env"] }
 indexmap = { version = "2", features = ["serde"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
-tiny_http = "0.12"
-ureq = { version = "3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
-toml_edit = "0.23"
 wait-timeout = "0.2"
 
 [workspace.lints.rust]

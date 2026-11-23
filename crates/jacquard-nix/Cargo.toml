@@ -1,6 +1,6 @@
 [package]
 name = "jacquard-nix"
-description = "Nix eval/build/copy wrappers and flake.lock reading, editing and splicing"
+description = "Nix eval and build wrappers, and the argv-only process runner"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-indexmap.workspace = true
-jacquard-plan.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
