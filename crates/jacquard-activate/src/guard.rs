@@ -6,25 +6,39 @@
 //! and stops the timer. If the switch broke connectivity, the deployer can't
 //! get back in, the timer fires, and the machine undoes the change itself.
 //!
-//! The guard window starts before the switch, so it must cover the switch
-//! too. If a slow switch outlives it, the guard rolls back afterwards (the
-//! switch lock serialises the two) and the deployer reports that: failing
-//! safe rather than leaving an unconfirmed generation.
+//! The guard window starts before the switch, so it must cover the switch,
+//! the settle and the confirmation ([`check_window`] refuses one too short
+//! to confirm anything and warns about one that leaves the switch little).
+//! If a slow switch outlives it, the guard rolls back and the deployer
+//! reports that: failing safe rather than leaving an unconfirmed generation.
 //!
 //! The reconnect rule ([`guarded_activate`]): the guard stays armed until
 //! the new generation is confirmed active. After a dropped connection the
 //! deployer first asks whether the activation is still running (NixOS's
 //! switch has a unit of its own, [`Activator::in_progress`]) and what is
-//! active. Once the new generation is active, the system is left to settle
-//! ([`GuardOptions::settle`]) and its health checked, all with the guard
-//! still armed; only a healthy generation is disarmed. An activation that
-//! is over without the new generation active, or an unhealthy one, is
-//! rolled back by the deployer with the guard still armed, then disarmed. One it can't see the end of
-//! (darwin's and home-manager's `activate` run in the ssh session, and may
-//! or may not outlive it) is waited on to the deadline, and the guard rolls
-//! it back. The guard can't fire before its deadline (the target's timer
-//! starts after the deployer's clock does), so before it a guard is pending
-//! for certain; after it, its state is read on the target ([`GuardState`]).
+//! active. darwin's `activate` runs in the ssh session and may or may not
+//! outlive it, but links `/run/current-system` last, so that link reading
+//! the new generation confirms it. home-manager's `activate` moves its
+//! `current-home` part-way ([`Activator::current_marks_completion`]), so
+//! after a dropped connection nothing confirms it: it is waited on to the
+//! deadline and the guard rolls it back. Once the new generation is
+//! confirmed, the system is left to settle ([`GuardOptions::settle`]) and
+//! its health checked, all with the guard still armed; only a healthy
+//! generation is disarmed. The guard can't fire before its deadline (the
+//! target's timer starts after the deployer's clock does), so before it a
+//! guard is pending for certain; after it, its state is read on the target
+//! ([`GuardState`]), and a systemd timer that hasn't fired yet still reads
+//! pending.
+//!
+//! An activation that is over without the new generation active, or an
+//! unhealthy one, is rolled back by the deployer (`undo`) under a *fresh*
+//! guard armed first, with the first guard stopped before the rollback
+//! starts: a rollback begun near the first guard's deadline (or past it,
+//! with its timer not yet fired) would otherwise race it, and darwin and
+//! home-manager would run two `activate`s at once. A first guard that
+//! fired before it could be stopped is left to finish instead. An error
+//! that stops the deployer with a guard armed ends in
+//! [`Outcome::Interrupted`]: that guard rolls back at its deadline.
 //!
 //! One [`Guard`], three timer backends ([`GuardKind`]):
 //! - `nixos` units: a transient system timer (`systemd-run`);
@@ -45,9 +59,9 @@ use std::time::{Duration, Instant};
 
 use jacquard_plan::{Unit, UnitSpec};
 
-use crate::backends::{argv, failed, set_system_profile};
+use crate::backends::{argv, failed, first_executable, set_system_profile};
 use crate::exec::{ExecError, Executor};
-use crate::{ActivateError, ActivationReport, Activator, Health, StorePath, quote};
+use crate::{ActivateError, ActivationReport, Activator, Health, NIX_ENVS, StorePath, quote};
 
 /// Timeout for the small guard commands themselves.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -72,6 +86,44 @@ const FIRE_GRACE: Duration = Duration::from_secs(60);
 /// How long the deployer waits for a guard's rollback to finish before it
 /// reports what is active.
 const ROLLBACK_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// What [`check_window`] allows for the activation itself: a NixOS switch
+/// that restarts a few services, or a darwin or home-manager `activate`,
+/// typically takes well under a minute.
+pub const SWITCH_ESTIMATE: Duration = Duration::from_secs(60);
+
+/// Whether a guard `window` leaves room for the switch, the `settle` and
+/// the confirmation after it. `Err`: shorter than `settle` +
+/// [`CONFIRM_MARGIN`], so the guard rolls back before even an instant
+/// switch could be confirmed, and every deploy would fail: refused.
+/// `Ok(Some(warning))`: shorter than that plus [`SWITCH_ESTIMATE`], so a
+/// switch of usual length may outlast it (the guard then rolls back, which
+/// fails safe): allowed, with a warning. `Ok(None)`: enough.
+pub fn check_window(window: Duration, settle: Duration) -> Result<Option<String>, String> {
+    let confirm = settle + CONFIRM_MARGIN;
+    if window < confirm {
+        return Err(format!(
+            "the guard window ({}s) is shorter than the settle ({}s) plus the {}s the health \
+             check and the disarm need: the guard would roll back every deploy; use at least {}s",
+            window.as_secs(),
+            settle.as_secs(),
+            CONFIRM_MARGIN.as_secs(),
+            confirm.as_secs()
+        ));
+    }
+    let left = window - confirm;
+    Ok((left < SWITCH_ESTIMATE).then(|| {
+        format!(
+            "the guard window ({}s) leaves {}s for the switch after the settle ({}s) and the \
+             confirmation ({}s); a slower switch is rolled back by the guard ({}s or more avoids that)",
+            window.as_secs(),
+            left.as_secs(),
+            settle.as_secs(),
+            CONFIRM_MARGIN.as_secs(),
+            (confirm + SWITCH_ESTIMATE).as_secs()
+        )
+    }))
+}
 
 /// Where the guard's rollback timer lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,17 +167,28 @@ pub enum GuardState {
 }
 
 /// The steps that restore `to` for `unit` (run by the guard, as root for
-/// system units, as the user for home-manager). The system profile is set
-/// with `to`'s own `nix-env`: the generation the guard restores is the one
-/// that was running, so this is the Nix `nixos-rebuild` would have used.
-fn rollback_steps(unit: &Unit, to: &StorePath) -> Result<Vec<Vec<String>>, ActivateError> {
-    let set_profile = || set_system_profile(&to.join("sw/bin/nix-env"), to);
+/// system units, as the user for home-manager), setting the system profile
+/// with `nix_env` ([`Guard::rollback_nix_envs`]; home-manager's `activate`
+/// sets its own profile and needs none).
+fn rollback_steps(
+    unit: &Unit,
+    to: &StorePath,
+    nix_env: Option<&str>,
+) -> Result<Vec<Vec<String>>, ActivateError> {
+    let set_profile = || {
+        nix_env
+            .map(|n| set_system_profile(n, to))
+            .ok_or_else(|| ActivateError::NoNixEnv {
+                target: "the guard's rollback".into(),
+                looked: "(none given)".into(),
+            })
+    };
     Ok(match &unit.spec {
         UnitSpec::Nixos { .. } => vec![
-            set_profile(),
+            set_profile()?,
             vec![to.join("bin/switch-to-configuration"), "switch".into()],
         ],
-        UnitSpec::Darwin {} => vec![set_profile(), vec![to.join("activate")]],
+        UnitSpec::Darwin {} => vec![set_profile()?, vec![to.join("activate")]],
         UnitSpec::HomeManager { .. } => vec![vec![to.join("activate")]],
         other => return Err(ActivateError::Unsupported(other.kind())),
     })
@@ -154,17 +217,38 @@ pub struct Guard {
 }
 
 impl Guard {
+    /// Where the guard's rollback may find the `nix-env` that sets the
+    /// system profile back to `to`, in the order [`Guard::arm`] tries them
+    /// (`test -x`): `to`'s own (`to` is the running system when a guard is
+    /// armed, so this is the Nix `nixos-rebuild` and `darwin-rebuild`
+    /// would use, and it stays the same file when the switch moves
+    /// `/run/current-system`), then the Nix installer's default profile
+    /// (nix-darwin that doesn't manage Nix, e.g. the Determinate
+    /// installer). None for home-manager, whose `activate` sets its own
+    /// profile.
+    pub fn rollback_nix_envs(unit: &Unit, to: &StorePath) -> Vec<String> {
+        match unit.spec {
+            UnitSpec::Nixos { .. } | UnitSpec::Darwin {} => {
+                vec![to.join("sw/bin/nix-env"), NIX_ENVS[1].to_owned()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The argv that arms the guard `name`: after `window`, restore `to`
-    /// as `unit`'s generation. Store paths are validated, so they are safe
-    /// in unit-file syntax (`ExecStartPre=`) and in the launchd script.
+    /// as `unit`'s generation, setting a system unit's profile with
+    /// `nix_env` (one of [`Guard::rollback_nix_envs`]). Store paths are
+    /// validated, so they are safe in unit-file syntax (`ExecStartPre=`)
+    /// and in the launchd script; `nix_env` is one of those or a constant.
     pub fn arm_command(
         kind: GuardKind,
         unit: &Unit,
         name: &str,
         to: &StorePath,
+        nix_env: Option<&str>,
         window: Duration,
     ) -> Result<Vec<String>, ActivateError> {
-        let mut steps = rollback_steps(unit, to)?;
+        let mut steps = rollback_steps(unit, to, nix_env)?;
         let secs = window.as_secs().max(1);
         if kind == GuardKind::Launchd {
             let mut script = format!("sleep {secs}");
@@ -220,7 +304,8 @@ impl Guard {
         }
     }
 
-    /// Arm the guard on `exec`'s machine.
+    /// Arm the guard on `exec`'s machine, its rollback using the first of
+    /// [`Guard::rollback_nix_envs`] that is executable there.
     pub fn arm(
         exec: &dyn Executor,
         kind: GuardKind,
@@ -229,7 +314,13 @@ impl Guard {
         to: &StorePath,
         window: Duration,
     ) -> Result<Self, ActivateError> {
-        let cmd = Self::arm_command(kind, unit, name, to, window)?;
+        let candidates = Self::rollback_nix_envs(unit, to);
+        let nix_env = if candidates.is_empty() {
+            None
+        } else {
+            Some(first_executable(exec, COMMAND_TIMEOUT, &candidates)?)
+        };
+        let cmd = Self::arm_command(kind, unit, name, to, nix_env.as_deref(), window)?;
         let armed_at = Instant::now();
         let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
         if !out.success() {
@@ -395,7 +486,7 @@ pub enum Outcome {
         report: ActivationReport,
     },
     /// Switched and reconnected, but unhealthy once settled: rolled back
-    /// to `previous` with the guard still armed (or left in place, with
+    /// to `previous` under a fresh guard (see the module docs; or left in place, with
     /// `rolled_back: false`, by policy), then disarmed.
     Unhealthy {
         /// The generation before.
@@ -433,6 +524,17 @@ pub enum Outcome {
         /// The last connection error.
         detail: String,
     },
+    /// An error stopped the deployer while a guard was armed (a command
+    /// that failed, an answer it couldn't read): the guard is left armed
+    /// and restores `previous` when its window ends.
+    Interrupted {
+        /// The generation the guard restores.
+        previous: StorePath,
+        /// The error.
+        error: String,
+        /// The guard left armed (its timer unit, or launchd label).
+        guard: String,
+    },
 }
 
 /// What one look at the target after the activation found.
@@ -447,12 +549,20 @@ enum Seen {
     /// The activation is over and the new generation isn't active (the
     /// guard is still armed and pending).
     NotActive(Option<StorePath>),
+    /// The new generation reads active, but after a dropped connection
+    /// nothing confirms its activation finished (home-manager), and the
+    /// guard still hadn't fired a grace past its deadline.
+    Unconfirmed,
 }
 
 /// Activate `new` behind the connectivity guard: read the current
 /// generation, arm the guard, switch, then reconnect until the new
 /// generation is confirmed active (see the module docs for the rule),
 /// settle, verify, and disarm only a healthy one.
+///
+/// `Err` only before a guard is armed (or once it is stopped): an error
+/// with a guard armed is [`Outcome::Interrupted`], so the caller can say
+/// that the guard will roll back.
 pub fn guarded_activate(
     activator: &dyn Activator,
     exec: &dyn Executor,
@@ -464,7 +574,35 @@ pub fn guarded_activate(
         .current(unit)?
         .ok_or_else(|| ActivateError::NoCurrent(unit.id.clone()))?;
     let mut guard = Guard::arm(exec, opts.kind, unit, &opts.name, &previous, opts.window)?;
+    match guarded(
+        activator,
+        exec,
+        &mut guard,
+        unit,
+        new,
+        previous.clone(),
+        opts,
+    ) {
+        Err(e) if !guard.stopped => Ok(Outcome::Interrupted {
+            previous,
+            error: e.to_string(),
+            guard: guard.name,
+        }),
+        other => other,
+    }
+}
 
+/// [`guarded_activate`] once `guard` is armed. [`undo`] may replace
+/// `guard` with a fresh one: `guard` is always the one left armed.
+fn guarded(
+    activator: &dyn Activator,
+    exec: &dyn Executor,
+    guard: &mut Guard,
+    unit: &Unit,
+    new: &StorePath,
+    previous: StorePath,
+    opts: &GuardOptions,
+) -> Result<Outcome, ActivateError> {
     let report = match activator.activate(unit, new) {
         Ok(report) => Some(report),
         // The connection may have dropped because the switch changed the
@@ -472,7 +610,7 @@ pub fn guarded_activate(
         Err(e) if e.is_unreachable() => None,
         Err(e) => {
             let error = e.to_string();
-            return undo(activator, exec, &mut guard, unit, previous, opts, |p| {
+            return undo(activator, exec, guard, unit, previous, opts, |p| {
                 failed_outcome(p, error, opts)
             });
         }
@@ -481,35 +619,40 @@ pub fn guarded_activate(
     // Reconnect: every look is a fresh ssh connection.
     loop {
         let seen = match retrying(guard.deadline(), opts.retry, || {
-            observe(activator, exec, &guard, unit, new, report.is_some())
+            observe(activator, exec, guard, unit, new, report.is_some())
         })? {
             Ok(seen) => seen,
             Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
         };
-        match seen {
-            Seen::Waiting => thread::sleep(opts.retry),
+        let error = match seen {
+            Seen::Waiting => {
+                thread::sleep(opts.retry);
+                continue;
+            }
             Seen::Active => break,
             Seen::Fired => {
-                let current = wait_for_guard(activator, exec, &guard, unit, opts.retry)?;
+                let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
                 return Ok(Outcome::RolledBackByGuard { previous, current });
             }
-            Seen::NotActive(current) => {
-                let error = format!(
-                    "{new} isn't active after the activation (active: {})",
-                    current.as_ref().map_or("nothing", StorePath::as_str)
-                );
-                return undo(activator, exec, &mut guard, unit, previous, opts, |p| {
-                    failed_outcome(p, error, opts)
-                });
-            }
-        }
+            Seen::NotActive(current) => format!(
+                "{new} isn't active after the activation (active: {})",
+                current.as_ref().map_or("nothing", StorePath::as_str)
+            ),
+            Seen::Unconfirmed => format!(
+                "the connection dropped during {new}'s activation, and nothing on the target \
+                 confirms it finished"
+            ),
+        };
+        return undo(activator, exec, guard, unit, previous, opts, |p| {
+            failed_outcome(p, error, opts)
+        });
     }
 
     // The new generation is active and the guard still armed: let the
     // system settle, judge its health, and only then disarm. A unit that
     // fails shortly after the switch is caught while the guard can still
     // undo the generation.
-    thread::sleep(settle_time(&guard, opts.settle));
+    thread::sleep(settle_time(guard, opts.settle));
     let health = match retrying(guard.deadline(), opts.retry, || activator.verify(unit))? {
         Ok(health) => health,
         Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
@@ -523,26 +666,19 @@ pub fn guarded_activate(
         },
     };
     if let Health::Unhealthy(why) = health {
-        return undo(
-            activator,
-            exec,
-            &mut guard,
-            unit,
-            previous,
-            opts,
-            |previous| Outcome::Unhealthy {
+        return undo(activator, exec, guard, unit, previous, opts, |previous| {
+            Outcome::Unhealthy {
                 previous,
                 report,
                 why,
                 rolled_back: opts.rollback_on_failure,
-            },
-        );
+            }
+        });
     }
-    let deadline = guard.deadline();
-    match retrying(deadline, opts.retry, || guard.disarm(exec))? {
+    match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
         Ok(GuardState::Pending) => Ok(Outcome::Activated { previous, report }),
         Ok(GuardState::Running | GuardState::Finished) => {
-            let current = wait_for_guard(activator, exec, &guard, unit, opts.retry)?;
+            let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
             Ok(Outcome::RolledBackByGuard { previous, current })
         }
         Err(detail) => Ok(Outcome::Unreachable { previous, detail }),
@@ -602,10 +738,21 @@ fn observe(
         return Ok(Seen::Waiting);
     }
     let current = activator.current(unit)?;
+    let past_grace = now >= guard.deadline() + FIRE_GRACE;
     if current.as_ref() == Some(new) {
-        return Ok(Seen::Active);
+        // Confirmed by the activation's end (it returned, or its unit
+        // ended), or by a link it moves last. home-manager's moves
+        // part-way: left to the guard, or rolled back past the grace.
+        if running.is_some() || activator.current_marks_completion() {
+            return Ok(Seen::Active);
+        }
+        return Ok(if past_grace {
+            Seen::Unconfirmed
+        } else {
+            Seen::Waiting
+        });
     }
-    if running == Some(false) || now >= guard.deadline() + FIRE_GRACE {
+    if running == Some(false) || past_grace {
         return Ok(Seen::NotActive(current));
     }
     Ok(Seen::Waiting)
@@ -621,11 +768,23 @@ fn failed_outcome(previous: StorePath, error: String, opts: &GuardOptions) -> Ou
 }
 
 /// The generation failed, didn't take or is unhealthy: roll back to
-/// `previous` with the guard still armed (if that fails or the connection
-/// drops, the guard does it), then disarm, and say so with `outcome`. If
-/// the machine can't be reached to disarm, the guard restores `previous`
-/// once more, which changes nothing. A guard that already fired is left to
-/// finish instead of racing it ([`Outcome::RolledBackByGuard`]).
+/// `previous` and say so with `outcome`.
+///
+/// The rollback runs under a fresh guard (`<name>-undo`, a full window,
+/// restoring `previous` too), armed before the first one is stopped:
+/// rolling back under the first guard would race it near its deadline (or
+/// past it, a systemd timer that hasn't fired yet), and on darwin and
+/// home-manager run two `activate`s at once. Stopping the first guard
+/// decides: stopped before it fired, the deployer rolls back with the fresh
+/// guard armed (if that fails or the connection drops, the fresh guard
+/// does it), then disarms it; fired, the fresh guard is stopped and the
+/// first one left to finish ([`Outcome::RolledBackByGuard`]). If the
+/// machine can't be reached to disarm the fresh guard, it restores
+/// `previous` once more, which changes nothing.
+///
+/// With `rollback = never` nothing is rolled back: the guard is stopped,
+/// unless it fired first. `guard` is left as the guard still armed, for
+/// [`guarded_activate`]'s [`Outcome::Interrupted`].
 fn undo(
     activator: &dyn Activator,
     exec: &dyn Executor,
@@ -635,14 +794,59 @@ fn undo(
     opts: &GuardOptions,
     outcome: impl FnOnce(StorePath) -> Outcome,
 ) -> Result<Outcome, ActivateError> {
-    if Instant::now() >= guard.deadline() && guard.state(exec)? != GuardState::Pending {
-        let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
-        return Ok(Outcome::RolledBackByGuard { previous, current });
+    if !opts.rollback_on_failure {
+        return match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
+            Ok(GuardState::Pending) => Ok(outcome(previous)),
+            Ok(GuardState::Running | GuardState::Finished) => {
+                let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
+                Ok(Outcome::RolledBackByGuard { previous, current })
+            }
+            Err(detail) => Ok(Outcome::Unreachable { previous, detail }),
+        };
     }
-    if opts.rollback_on_failure {
-        activator.rollback(unit, &previous)?;
+    let fresh = match retrying(guard.deadline(), opts.retry, || {
+        Guard::arm(
+            exec,
+            opts.kind,
+            unit,
+            &format!("{}-undo", opts.name),
+            &previous,
+            opts.window,
+        )
+    })? {
+        Ok(fresh) => fresh,
+        Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
+    };
+    let mut first = std::mem::replace(guard, fresh);
+    match retrying(guard.deadline(), opts.retry, || first.disarm(exec))? {
+        Ok(GuardState::Pending) => {}
+        Ok(GuardState::Running | GuardState::Finished) => {
+            // The first guard fired (or, launchd, is too close to its
+            // deadline to remove): stop the fresh one, which surely still
+            // sleeps (if that fails it restores `previous` once more), and
+            // let the first finish.
+            let _ = retrying(guard.deadline(), opts.retry, || guard.disarm(exec));
+            *guard = first;
+            let current = wait_for_guard(activator, exec, guard, unit, opts.retry)?;
+            return Ok(Outcome::RolledBackByGuard { previous, current });
+        }
+        Err(detail) => return Ok(Outcome::Unreachable { previous, detail }),
     }
-    let _ = guard.disarm(exec);
+    match activator.rollback(unit, &previous) {
+        Ok(_) => {}
+        Err(ActivateError::Exec(ExecError::Unreachable { detail, .. })) => {
+            return Ok(Outcome::Unreachable { previous, detail });
+        }
+        Err(e) => return Err(e),
+    }
+    match retrying(guard.deadline(), opts.retry, || guard.disarm(exec))? {
+        // Fired after all (the rollback outlasted its window): it restores
+        // `previous` once more; let it finish.
+        Ok(GuardState::Running | GuardState::Finished) => {
+            wait_for_guard(activator, exec, guard, unit, opts.retry)?;
+        }
+        Ok(GuardState::Pending) | Err(_) => {}
+    }
     Ok(outcome(previous))
 }
 
@@ -723,6 +927,34 @@ mod tests {
         lines.iter().any(|l| l.ends_with(&format!("--set {to}")))
     }
 
+    /// What `undo` runs on a NixOS target whose first guard (armed with
+    /// `window`) hadn't fired: arm the fresh guard, stop the first, roll
+    /// back, stop the fresh one.
+    fn undo_lines(window: u64) -> Vec<String> {
+        let old = StorePath::new(OLD).unwrap();
+        let nix_env = old.join("sw/bin/nix-env");
+        let arm = Guard::arm_command(
+            GuardKind::Systemd,
+            &system(),
+            "jacquard-guard-1-undo",
+            &old,
+            Some(&nix_env),
+            Duration::from_secs(window),
+        )
+        .unwrap();
+        vec![
+            format!("test -x {nix_env}"),
+            arm.join(" "),
+            "systemctl stop jacquard-guard-1.timer".into(),
+            "systemctl is-active jacquard-guard-1.service".into(),
+            format!("test -x {NIX_ENV}"),
+            format!("{NIX_ENV} -p /nix/var/nix/profiles/system --set {OLD}"),
+            switch(OLD),
+            "systemctl stop jacquard-guard-1-undo.timer".into(),
+            "systemctl is-active jacquard-guard-1-undo.service".into(),
+        ]
+    }
+
     #[test]
     fn arm_command_rolls_back_to_the_previous_generation() {
         let cmd = Guard::arm_command(
@@ -730,6 +962,7 @@ mod tests {
             &system(),
             "jacquard-guard-7",
             &StorePath::new(OLD).unwrap(),
+            Some(&format!("{OLD}/sw/bin/nix-env")),
             Duration::from_secs(90),
         )
         .unwrap();
@@ -789,10 +1022,15 @@ mod tests {
             "{out:?}"
         );
         let lines = fake.lines();
-        assert!(lines[1].starts_with("systemd-run --unit=jacquard-guard-1"));
-        assert!(lines[1].contains(&format!("--set {OLD}")));
+        // The guard's rollback sets the profile with the running system's
+        // own nix-env, found before arming.
+        assert_eq!(lines[1], format!("test -x {OLD}/sw/bin/nix-env"));
+        assert!(lines[2].starts_with("systemd-run --unit=jacquard-guard-1"));
+        assert!(lines[2].contains(&format!(
+            "{OLD}/sw/bin/nix-env -p /nix/var/nix/profiles/system --set {OLD}"
+        )));
         assert_eq!(
-            lines[2..],
+            lines[3..],
             [
                 format!("test -x {NIX_ENV}"),
                 format!("{NIX_ENV} -p /nix/var/nix/profiles/system --set {NEW}"),
@@ -875,20 +1113,15 @@ mod tests {
                 if previous.as_str() == OLD && why.contains("jacquard-fails.service")),
             "{out:?}"
         );
-        assert_eq!(
-            fake.lines()[5..],
-            [
-                "readlink /run/current-system".to_owned(),
-                "systemctl is-system-running".into(),
-                "systemctl --failed --plain --no-legend".into(),
-                // The rollback, before the guard is touched.
-                format!("test -x {NIX_ENV}"),
-                format!("{NIX_ENV} -p /nix/var/nix/profiles/system --set {OLD}"),
-                switch(OLD),
-                "systemctl stop jacquard-guard-1.timer".into(),
-                "systemctl is-active jacquard-guard-1.service".into(),
-            ]
-        );
+        let mut want = vec![
+            "readlink /run/current-system".to_owned(),
+            "systemctl is-system-running".into(),
+            "systemctl --failed --plain --no-legend".into(),
+        ];
+        // The rollback, under a fresh guard armed before the first is
+        // stopped.
+        want.extend(undo_lines(90));
+        assert_eq!(fake.lines()[6..], want);
 
         // rollback = never: reported unhealthy, left in place, disarmed.
         let fake = target(OLD, "degraded");
@@ -948,16 +1181,7 @@ mod tests {
             matches!(&out, Outcome::Failed { rolled_back: true, error, .. } if error.contains("unit foo failed")),
             "{out:?}"
         );
-        assert_eq!(
-            fake.lines()[5..],
-            [
-                format!("test -x {NIX_ENV}"),
-                format!("{NIX_ENV} -p /nix/var/nix/profiles/system --set {OLD}"),
-                switch(OLD),
-                "systemctl stop jacquard-guard-1.timer".into(),
-                "systemctl is-active jacquard-guard-1.service".into(),
-            ]
-        );
+        assert_eq!(fake.lines()[6..], undo_lines(90));
     }
 
     #[test]
@@ -1100,18 +1324,9 @@ mod tests {
                 if error.contains("isn't active after the activation")),
             "{out:?}"
         );
-        assert_eq!(
-            fake.lines()[5..],
-            [
-                "readlink /run/current-system".to_owned(),
-                // The rollback runs first, with the guard still armed.
-                format!("test -x {NIX_ENV}"),
-                format!("{NIX_ENV} -p /nix/var/nix/profiles/system --set {OLD}"),
-                switch(OLD),
-                "systemctl stop jacquard-guard-1.timer".into(),
-                "systemctl is-active jacquard-guard-1.service".into(),
-            ]
-        );
+        let mut want = vec!["readlink /run/current-system".to_owned()];
+        want.extend(undo_lines(60));
+        assert_eq!(fake.lines()[6..], want);
 
         // rollback = never: reported failed, left as it is.
         let mut never = opts(60);
@@ -1133,7 +1348,15 @@ mod tests {
             ),
             "{out:?}"
         );
-        assert_eq!(fake.lines().len(), 8);
+        // No fresh guard and no rollback: read, stop the guard, read it.
+        assert_eq!(
+            fake.lines()[6..],
+            [
+                "readlink /run/current-system",
+                "systemctl stop jacquard-guard-1.timer",
+                "systemctl is-active jacquard-guard-1.service",
+            ]
+        );
     }
 
     #[test]
@@ -1168,7 +1391,7 @@ mod tests {
         assert!(g.disarm(&fake).unwrap_err().is_unreachable());
         assert_eq!(g.disarm(&fake).unwrap(), GuardState::Pending);
         assert_eq!(
-            fake.lines()[1..],
+            fake.lines()[2..],
             [
                 "systemctl stop g.timer",
                 "systemctl is-active g.service",
@@ -1296,7 +1519,8 @@ mod tests {
         // Close to the deadline: left to fire, not removed.
         let fake = Fake::new(|_| ok(""));
         assert_eq!(guard(&fake, 3).disarm(&fake).unwrap(), GuardState::Running);
-        assert_eq!(fake.lines().len(), 1);
+        // Only the arm (its nix-env, then the submit).
+        assert_eq!(fake.lines().len(), 2);
         // A removal whose answer was lost: the retry finds no job, which
         // before the deadline means ours took it.
         let fake = Fake::new(|argv| match argv[1].as_str() {
@@ -1339,17 +1563,82 @@ mod tests {
             ),
             "{out:?}"
         );
+        let lines = fake.lines();
         assert_eq!(
-            fake.lines()[3..],
+            lines[3..6],
             [
                 format!("{H1}/activate"),
                 "printenv HOME".into(),
                 "readlink /home/vg/.local/state/home-manager/gcroots/current-home".into(),
-                format!("{H0}/activate"),
-                "systemctl --user stop jacquard-guard-1.timer".into(),
-                "systemctl --user is-active jacquard-guard-1.service".into(),
             ]
         );
+        // A fresh guard, the first stopped, then the rollback (no
+        // nix-env: activate sets home-manager's profile), then the fresh
+        // guard stopped.
+        assert!(
+            lines[6].starts_with("systemd-run --user --unit=jacquard-guard-1-undo"),
+            "{lines:#?}"
+        );
+        assert_eq!(
+            lines[7..],
+            [
+                "systemctl --user stop jacquard-guard-1.timer".to_owned(),
+                "systemctl --user is-active jacquard-guard-1.service".into(),
+                format!("{H0}/activate"),
+                "systemctl --user stop jacquard-guard-1-undo.timer".into(),
+                "systemctl --user is-active jacquard-guard-1-undo.service".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn home_manager_after_a_dropped_connection_is_left_to_the_guard() {
+        // `activate` loses its ssh session after moving current-home to
+        // H1 (its linkGeneration step), so current-home reads H1 though
+        // activate may have died part-way. Nothing confirms it: the
+        // deployer neither disarms nor rolls back, and the user timer
+        // rolls it back at its deadline.
+        let hm: Unit =
+            serde_json::from_str(r#"{"id":"home","kind":"home-manager","user":"vg"}"#).unwrap();
+        const H0: &str = "/nix/store/h0-home-manager-generation";
+        const H1: &str = "/nix/store/h1-home-manager-generation";
+        let switched = Rc::new(Cell::new(false));
+        let fired = Rc::new(Cell::new(false));
+        let (s, f) = (Rc::clone(&switched), Rc::clone(&fired));
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "printenv" => ok("/home/vg\n"),
+            "readlink" => ok(&format!("{}\n", if s.get() && !f.get() { H1 } else { H0 })),
+            a if a == format!("{H1}/activate") => {
+                s.set(true);
+                unreachable()
+            }
+            // The timer fired and its rollback finished: unloaded, and its
+            // service inactive again.
+            "systemctl" if argv[2] == "is-active" => {
+                f.set(true);
+                inactive()
+            }
+            _ => ok(""),
+        });
+        let a = crate::HomeManager::new(&fake, Duration::from_secs(1));
+        let mut o = opts(1);
+        o.kind = GuardKind::SystemdUser;
+        let out = guarded_activate(&a, &fake, &hm, &StorePath::new(H1).unwrap(), &o).unwrap();
+        assert!(
+            matches!(&out, Outcome::RolledBackByGuard { current: Some(c), .. } if c.as_str() == H0),
+            "{out:?}"
+        );
+        let lines = fake.lines();
+        // It kept looking until the deadline: more than one look at
+        // current-home while it read H1, and never a disarm or a rollback.
+        let looks = lines.iter().filter(|l| l.starts_with("readlink")).count();
+        assert!(looks > 2, "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains(" stop ")), "{lines:#?}");
+        assert!(
+            !lines.iter().any(|l| l == &format!("{H0}/activate")),
+            "{lines:#?}"
+        );
+        assert!(fired.get());
     }
 
     #[test]
@@ -1374,9 +1663,11 @@ mod tests {
             &hm,
             "jacquard-guard-2",
             &to,
+            None,
             Duration::from_secs(30),
         )
         .unwrap();
+        assert!(Guard::rollback_nix_envs(&hm, &to).is_empty());
         assert_eq!(
             cmd.join(" "),
             "systemd-run --user --unit=jacquard-guard-2 \
@@ -1400,6 +1691,7 @@ mod tests {
             &darwin,
             "jacquard-guard-3",
             &to,
+            Some("/nix/store/d1-darwin-system/sw/bin/nix-env"),
             Duration::from_secs(90),
         )
         .unwrap();
@@ -1444,13 +1736,17 @@ mod tests {
         let out = guarded_activate(&a, &fake, &darwin, &to, &o).unwrap();
         assert!(matches!(out, Outcome::Activated { .. }), "{out:?}");
         let lines = fake.lines();
+        assert_eq!(
+            lines[1],
+            "test -x /nix/store/d0-darwin-system/sw/bin/nix-env"
+        );
         assert!(
-            lines[1].starts_with("launchctl submit -l jacquard-guard-1"),
+            lines[2].starts_with("launchctl submit -l jacquard-guard-1"),
             "{lines:#?}"
         );
-        assert!(lines[1].contains("/nix/store/d0-darwin-system/activate"));
+        assert!(lines[2].contains("/nix/store/d0-darwin-system/activate"));
         assert_eq!(
-            lines[5..],
+            lines[6..],
             [
                 "readlink /run/current-system",
                 "test /run/current-system -ef /nix/var/nix/profiles/system",
@@ -1460,9 +1756,177 @@ mod tests {
         // Agents and apps aren't guarded.
         let agent: Unit = serde_json::from_str(r#"{"id":"agent","kind":"agent"}"#).unwrap();
         assert!(
-            Guard::arm_command(GuardKind::Systemd, &agent, "g", &to, Duration::from_secs(1))
-                .is_err()
+            Guard::arm_command(
+                GuardKind::Systemd,
+                &agent,
+                "g",
+                &to,
+                None,
+                Duration::from_secs(1)
+            )
+            .is_err()
         );
+    }
+
+    #[test]
+    fn the_guards_rollback_uses_the_nix_env_the_target_has() {
+        // nix-darwin that doesn't manage Nix (the Determinate installer):
+        // the restored generation has no sw/bin/nix-env, so the launchd
+        // job sets the profile with the default profile's.
+        let darwin: Unit = serde_json::from_str(r#"{"id":"system","kind":"darwin"}"#).unwrap();
+        const D0: &str = "/nix/store/d0-darwin-system";
+        let to = StorePath::new(D0).unwrap();
+        let fake = Fake::new(|argv| match (argv[0].as_str(), argv.get(2)) {
+            ("test", Some(p)) if p.starts_with(D0) => exit(1, crate::fake::SSH_WARNING),
+            _ => ok(""),
+        });
+        Guard::arm(
+            &fake,
+            GuardKind::Launchd,
+            &darwin,
+            "g",
+            &to,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let lines = fake.lines();
+        assert_eq!(
+            lines[..2],
+            [
+                format!("test -x {D0}/sw/bin/nix-env"),
+                "test -x /nix/var/nix/profiles/default/bin/nix-env".into(),
+            ]
+        );
+        assert!(
+            lines[2].contains(&format!(
+                "sleep 60 && /nix/var/nix/profiles/default/bin/nix-env -p \
+                 /nix/var/nix/profiles/system --set {D0} && {D0}/activate"
+            )),
+            "{lines:#?}"
+        );
+
+        // Neither: refused before anything is armed.
+        let none = Fake::new(|argv| match argv[0].as_str() {
+            "test" => exit(1, ""),
+            _ => ok(""),
+        });
+        let err = Guard::arm(
+            &none,
+            GuardKind::Launchd,
+            &darwin,
+            "g",
+            &to,
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ActivateError::NoNixEnv { looked, .. } if looked.contains(D0)),
+            "{err:?}"
+        );
+        assert!(!none.lines().iter().any(|l| l.starts_with("launchctl")));
+    }
+
+    #[test]
+    fn a_rollback_past_the_deadline_stops_a_guard_that_hasnt_fired_first() {
+        // The switch fails with the window already over, but the systemd
+        // timer hasn't fired yet (it still reads pending): the deployer
+        // arms a fresh guard, stops the first, and only then rolls back.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemd-run" if argv.iter().any(|a| a.starts_with(NEW)) => exit(4, "unit foo failed"),
+            "systemctl" if argv[1] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        assert!(
+            matches!(
+                &out,
+                Outcome::Failed {
+                    rolled_back: true,
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+        assert_eq!(fake.lines()[6..], undo_lines(0));
+    }
+
+    #[test]
+    fn a_guard_that_fires_as_the_rollback_begins_is_left_to_finish() {
+        // The first guard fired just before the deployer could stop it
+        // (`systemctl stop` finds no timer): the fresh guard is stopped,
+        // and the deployer never runs a rollback of its own.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemd-run" if argv.iter().any(|a| a.starts_with(NEW)) => exit(4, "unit foo failed"),
+            "systemctl" if argv[1] == "stop" && argv[2] == "jacquard-guard-1.timer" => {
+                exit(5, "Unit jacquard-guard-1.timer not loaded.")
+            }
+            "systemctl" if argv[1] == "is-active" => inactive(),
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(0)).unwrap();
+        assert!(
+            matches!(&out, Outcome::RolledBackByGuard { current: Some(c), .. } if c.as_str() == OLD),
+            "{out:?}"
+        );
+        let lines = fake.lines();
+        assert!(!rolled_back_by_us(&lines, OLD), "{lines:#?}");
+        let stop = |name: &str| format!("systemctl stop {name}.timer");
+        let first = lines.iter().position(|l| *l == stop("jacquard-guard-1"));
+        let fresh = lines
+            .iter()
+            .position(|l| *l == stop("jacquard-guard-1-undo"));
+        assert!(first.unwrap() < fresh.unwrap(), "{lines:#?}");
+    }
+
+    #[test]
+    fn an_error_with_the_guard_armed_says_the_guard_rolls_back() {
+        // After the switch, the target's answer can't be read: the deployer
+        // stops, leaving the guard armed to roll back at its deadline.
+        let switched = Cell::new(false);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" if switched.get() => exit(127, "readlink: not found"),
+            "readlink" => ok(&format!("{OLD}\n")),
+            "systemd-run" => {
+                if argv.iter().any(|a| a.starts_with(NEW)) {
+                    switched.set(true);
+                }
+                ok("")
+            }
+            _ => ok(""),
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let out = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(&out, Outcome::Interrupted { previous, guard, error }
+                if previous.as_str() == OLD && guard == "jacquard-guard-1"
+                    && error.contains("readlink: not found")),
+            "{out:?}"
+        );
+        assert!(!fake.lines().iter().any(|l| l.contains(" stop ")));
+    }
+
+    #[test]
+    fn short_windows_are_refused_or_warned_about() {
+        let settle = Duration::from_secs(5);
+        let w = Duration::from_secs;
+        // Under settle + margin (20 s): nothing could be confirmed.
+        assert!(
+            check_window(w(19), settle)
+                .unwrap_err()
+                .contains("at least 20s")
+        );
+        // Under that plus a usual switch (80 s): allowed, with a warning.
+        assert!(check_window(w(20), settle).unwrap().is_some());
+        let warn = check_window(w(30), settle).unwrap().unwrap();
+        assert!(warn.contains("leaves 10s for the switch"), "{warn}");
+        assert!(check_window(w(79), settle).unwrap().is_some());
+        // The default policy window (90 s) is enough.
+        assert_eq!(check_window(w(80), settle).unwrap(), None);
+        assert_eq!(check_window(w(90), settle).unwrap(), None);
     }
 
     #[test]

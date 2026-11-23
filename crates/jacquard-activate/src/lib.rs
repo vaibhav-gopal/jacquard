@@ -120,9 +120,16 @@ pub enum ActivateError {
     /// Nothing is active, so there's nothing to roll back to.
     #[error("no current generation of `{0}`; can't guard the activation")]
     NoCurrent(String),
-    /// None of [`NIX_ENVS`] is executable on the target.
-    #[error("no nix-env on {0}: looked for {looked}", looked = NIX_ENVS.join(" and "))]
-    NoNixEnv(String),
+    /// No `nix-env` is executable on the target where it was looked for
+    /// ([`NIX_ENVS`] for the activators; the restored generation's own,
+    /// then the default profile's, for the guard's rollback).
+    #[error("no nix-env on {target}: looked for {looked}")]
+    NoNixEnv {
+        /// The target.
+        target: String,
+        /// Where it looked, joined with " and ".
+        looked: String,
+    },
 }
 
 impl ActivateError {
@@ -149,6 +156,14 @@ pub trait Activator: fmt::Debug {
     /// may or may not outlive it).
     fn in_progress(&self, _unit: &Unit) -> Result<Option<bool>, ActivateError> {
         Ok(None)
+    }
+    /// Whether [`Activator::current`] reading the new generation means its
+    /// activation ran to the end, which is what confirms an activation
+    /// whose connection dropped when [`Activator::in_progress`] can't tell.
+    /// nix-darwin's `activate` links `/run/current-system` last, so it does;
+    /// home-manager's moves `current-home` part-way, so it doesn't.
+    fn current_marks_completion(&self) -> bool {
+        true
     }
 }
 
