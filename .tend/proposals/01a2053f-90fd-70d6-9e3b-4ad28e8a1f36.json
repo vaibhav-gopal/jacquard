@@ -1,0 +1,150 @@
+{
+  "id": "01a2053f-90fd-70d6-9e3b-4ad28e8a1f36",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "The second pass on the round 2 fixes (commits e61a772 and 6e62acd on hub/goal-jacquard-round-2-s-09dbe1472233): the VM tests' app-deploy regression (resolve read ssh's stderr), the review's points on the guard's reconnect rule, disarm and launchd removal, and the bare nix-env in the agent and app activators. It records the claims as the code now holds them, two missteps, and an obstacle: push-deploy's regression has no cause found yet, and the test now prints what the deploy saw. It builds on the pending proposals that carry the spec todo (01a20526) and round 2's claims (01a20231); its claims supersede 01a20231's claim on the darwin reconnect path (…5da29a5078), which said the deployer rolls back as soon as it finds the guard pending and the generation inactive.",
+  "why": "it builds on 2 change(s) still waiting, so it waits with them",
+  "ops": [
+    {
+      "op": "credit",
+      "ideated_by": "agent"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2053f-8c85-7234-8aad-ac3ccf8d4030",
+      "node": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "text": "The guard stays armed until the new generation is confirmed active. After the activation (or a dropped connection) the deployer reads, on a fresh connection, whether the activation still runs (NixOS's switch has its own unit, jacquard-switch-to-configuration; darwin's and home-manager's activate can't be asked) and what is active, and disarms only once the new generation is. An activation that is over without the new generation active is rolled back by the deployer with the guard still armed, then the guard is disarmed; one whose end it can't see is waited on to the deadline and the guard rolls it back. A guard can't fire before its deadline (the target's timer starts after the deployer's clock), so before it a guard is pending for certain; after it, its state is read on the target and a guard that fired is waited on, never raced.",
+      "why": "The review of the round 2 fixes found that 'guard pending and new generation not active' can't tell an activation that died from one still running: NixOS's switch runs on in its own unit after the ssh session drops and /run/current-system moves late in it, and darwin's and home-manager's activate may outlive the session. Rolling back then raced a live activation, and the rollback ran after the guard was disarmed.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-activate/src/guard.rs",
+          "at": "fp:b75096e0d33f",
+          "checked": "2026-11-22"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2053f-8c86-75a0-a620-1edb6759fcad",
+      "node": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "text": "Disarming stops the guard first, then decides by its state. systemd: a stop that finds no timer (exit 5) means it fired and finished (RemainAfterElapse=no unloads it then); a stopped timer and an inactive service mean pending; a running or failed service means fired. An answer systemctl can't give (empty is-active output, no bus) is an error, never 'fired', and a retry after a lost answer reads the state without stopping again. launchd: removing the job kills whatever it runs, so it is removed only while it surely still sleeps (more than twice a 5 s margin before the deadline, with a timeout that ends a margin before it); closer than that it is left to fire.",
+      "why": "Reading the service before stopping left a window in which the guard could fire between the two; an unreachable or mute is-active read as 'fired' and skipped the stop; and launchctl remove of a job past its sleep killed its rollback part-way.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-activate/src/guard.rs",
+          "at": "fp:b75096e0d33f",
+          "checked": "2026-11-22"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2053f-8c86-75a0-a620-1edc93959fbf",
+      "node": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "text": "A link on the target (a profile, /run/current-system) resolves one plain readlink at a time, by exit codes alone: readlink exiting 1 is followed by test -e, so a missing link is 'no generation' and an existing non-link is an invalid store path; a chain that leaves the store, loops or is longer than 8 links is invalid too; any other failure is an error. stderr never decides, because ssh writes its own warnings there.",
+      "why": "The VM tests: ssh's 'Permanently added ... to the list of known hosts' on stderr made a first app deploy's missing profile read as a broken readlink, so app-deploy failed.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-activate/src/backends.rs",
+          "at": "fp:b226929f440b",
+          "checked": "2026-11-22"
+        }
+      ]
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2053f-8c86-75a0-a620-1edd4ef110d6",
+      "node": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "text": "Every profile the activators set (system, agent, app) is set with the target's nix-env: /run/current-system/sw/bin/nix-env when it is executable (the running system's Nix, what nixos-rebuild and darwin-rebuild run), else the Nix installer's /nix/var/nix/profiles/default/bin/nix-env (standalone Linux, macOS whose Nix nix-darwin doesn't manage). The guard's own rollback sets the system profile with the restored generation's sw/bin/nix-env, the Nix that was running before.",
+      "why": "Root's PATH over ssh has no Nix on macOS or on a non-NixOS Linux, so a bare nix-env (agent and app units) fails there; and the new generation's own nix-env, which the round 2 fix used for system units, would let a newer Nix touch the store before the switch, which nixos-rebuild never does.",
+      "rests_on": [
+        {
+          "of": "code:crates/jacquard-activate/src/backends.rs",
+          "at": "fp:b226929f440b",
+          "checked": "2026-11-22"
+        }
+      ]
+    },
+    {
+      "op": "journal.add",
+      "id": "01a2053f-8c86-75a0-a620-1ede6f5d1c68",
+      "kind": "misstep",
+      "node": "01a10afe-f5e3-7798-a5ba-39d95289f524",
+      "title": "Round 2's resolver read stderr over ssh, and app-deploy's first deploy failed",
+      "body": "resolve took 'readlink exit 1 with empty stderr' for a missing link and anything else for a broken command. Over ssh, stderr carries ssh's own warnings (the VM tests' UserKnownHostsFile /dev/null prints 'Permanently added' on every connection), so a first app deploy's missing profile became an error. The unit tests passed because their fake executor never wrote to stderr. Lesson: over ssh, decide by exit codes only; fakes that stand in for ssh carry its stderr (fake::SSH_WARNING). Fixed in e61a772.",
+      "supersedes": null,
+      "refs": [
+        "code:Jacquard/crates/jacquard-activate/src/backends.rs"
+      ]
+    },
+    {
+      "op": "journal.add",
+      "id": "01a2053f-8c86-75a0-a620-1edfd9d79da6",
+      "kind": "misstep",
+      "node": "01a10afe-f5e3-7798-a5ba-39e292172e49",
+      "title": "The round 2 reconnect rule rolled back activations that were still running",
+      "body": "Round 2 read 'guard pending and the new generation not active' as a died activation and rolled back after disarming. NixOS's switch runs on in its own unit after the ssh session drops, and darwin's and home-manager's activate may too, so the rule could race a live activation with the guard already gone. Lesson: before disarming, find out whether the activation is over (ask its unit where there is one), keep the guard armed while it can't be confirmed, and roll back only with the guard armed. Fixed in e61a772.",
+      "supersedes": null,
+      "refs": [
+        "code:Jacquard/crates/jacquard-activate/src/guard.rs"
+      ]
+    },
+    {
+      "op": "journal.add",
+      "id": "01a2053f-8c86-75a0-a620-1ee02e5297c2",
+      "kind": "obstacle",
+      "node": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "title": "push-deploy's unhealthy-generation deploy exited 0 on the round 2 fix branch, and the log didn't say why",
+      "body": "In the first VM-test run (vghydra's NixOS-WSL with KVM, 2026-11-22), push-deploy passed on main and failed on the round 2 fix branch: `jacquard deploy target --push --store-path <unhealthy> --guard-timeout 30` exited 0, so health read 'running' 5 s after the switch. Reading the code didn't find the cause: on that path the branch differed only in plain readlink, an is-active before the stop, and the new generation's sw/bin/nix-env (now the running system's again). deployer.fail raised before the output was printed, so 6e62acd runs the expected failures with execute and prints the output and the target's failed units first. The next run on hub/goal-jacquard-round-2-s-09dbe1472233 says which.",
+      "supersedes": null,
+      "refs": [
+        "code:Jacquard/nix/tests/push-deploy.nix"
+      ]
+    },
+    {
+      "op": "todo.add",
+      "id": "01a2053f-8c86-75a0-a620-1ee17139b57f",
+      "title": "Run push-deploy, pull-deploy and app-deploy on hub/goal-jacquard-round-2-s-09dbe1472233 (e61a772, 6e62acd), and if push-deploy's unhealthy deploy still exits 0, find why from the printed output",
+      "body": "On vghydra's NixOS-WSL (KVM): nix build .#checks.x86_64-linux.push-deploy -L, .#checks.x86_64-linux.pull-deploy -L, .#checks.x86_64-linux.app-deploy -L. pull-deploy also fails on main ([3,false], todo 01a2052b).",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e292172e49",
+        "tend/node/01a10afe-f5e3-7798-a5ba-3a08c16e7f96"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a2053f-8c86-75a0-a620-1ee228103efd",
+      "title": "The guard's rollback on nix-darwin whose Nix nix-darwin doesn't manage (nix.enable = false, e.g. the Determinate installer): the restored generation has no sw/bin/nix-env, so the launchd job can't set the system profile",
+      "body": "The activators fall back to /nix/var/nix/profiles/default/bin/nix-env (backends::nix_env); the guard's script bakes in <to>/sw/bin/nix-env at arm time. Check vgmacbook's Nix setup before the first darwin push deploy (todo 743b), and pass the resolved nix-env to the guard when the running system has none.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e292172e49"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-3999db237f73"
+    }
+  ],
+  "at": 1795384381692,
+  "after": [
+    "01a20526-bf49-7251-a070-978af990771a",
+    "01a20231-297e-766b-8ab9-7ca5d33558ec"
+  ],
+  "from_draft": "01a2052d-3b4c-76a4-a021-f849116c5770",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "2ed742a5-e819-4f59-8b25-ae1954ce8466",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-goal-jacquard-round-2-s-09dbe1472233",
+    "branch": "hub/goal-jacquard-round-2-s-09dbe1472233",
+    "commit": "6e62acd",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "worker": "09dbe1472233"
+  }
+}

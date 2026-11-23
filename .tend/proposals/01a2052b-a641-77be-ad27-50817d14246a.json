@@ -1,0 +1,44 @@
+{
+  "id": "01a2052b-a641-77be-ad27-50817d14246a",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "The VM tests ran for the first time, on 2026-11-22, in vghydra's NixOS WSL distro (it has /dev/kvm and Nix's kvm and nixos-test features), which is the KVM builder they were waiting on; main's results, for the record and to separate a pre-existing failure from the fix branch's.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "journal.add",
+      "id": "01a2052b-a16f-7260-b4c3-96879cb05abc",
+      "kind": "note",
+      "node": null,
+      "title": "The VM tests run on vghydra's NixOS WSL distro: on main, push-deploy and app-deploy pass, pull-deploy fails",
+      "body": "vghydra's NixOS WSL distro (hostname vgwsl2, Nix 2.34.9) has /dev/kvm and system-features kvm nixos-test, so `nix build .#checks.x86_64-linux.{push-deploy,pull-deploy,app-deploy} -L` run there (from a path: copy of a checkout, since a hub worktree's .git holds a Windows path; as a systemd --user unit, with a wsl session held open so the distro doesn't idle out). On main (4c8cf0b, 2026-11-22): push-deploy passed (137s), app-deploy passed (142s), pull-deploy failed: test 'a release delivers an app unit next to the unchanged system' asserts the controller's status `.machines[0] | [release, healthy]` and got [3,false]. The same failure shows on the round 2 fix branch, so it predates it; the fix branch additionally breaks push-deploy and app-deploy (todo 'Guard reconnect rule and resolver…'). This is the KVM machine todo 01a1c2a8…079e waited on, for x86_64-linux.",
+      "supersedes": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a2052b-a16f-7260-b4c3-968853dead4c",
+      "title": "pull-deploy VM test: a release with an app unit leaves the machine unhealthy ([3,false])",
+      "body": "On main (4c8cf0b), `nix build .#checks.x86_64-linux.pull-deploy -L` in vghydra's NixOS WSL distro fails 'a release delivers an app unit next to the unchanged system': the controller's /api/v1/status reports release 3 with healthy=false. Find why the agent reports the app release unhealthy (the app activator's verify, its health check, or the status the agent posts), fix it, and run the test there again.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1795383076416,
+  "from_draft": "01a201cc-32c0-7236-b280-523115387a29",
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "claude-code 2.1.330",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "4c8cf0b",
+    "tend": "tend 0.1.0",
+    "via": "hub"
+  }
+}

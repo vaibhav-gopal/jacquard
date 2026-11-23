@@ -1,0 +1,35 @@
+{
+  "id": "01a20526-bf49-7251-a070-978af990771a",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "A fresh review and the first VM-test run (NixOS WSL on vghydra, which has KVM) of the round 2 fix branch (hub/goal-fix-what-a-fresh-644809ded3c9, held unmerged) found the reconnect rule and the resolver wrong; recorded for the next fix round on that branch.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a20526-ba77-773c-8cd5-518bf56c6418",
+      "title": "Guard reconnect rule and resolver: what the VM tests and the review of the round 2 fixes found",
+      "body": "Branch hub/goal-fix-what-a-fresh-644809ded3c9 (8109849, f994884 on round 2's 016fa2b/8fd14a9), held unmerged. VM tests, run for the first time on 2026-11-22 in vghydra's NixOS WSL distro (KVM, system-features kvm nixos-test), all fail on the branch (main's run for comparison is under way): push-deploy 'an unhealthy generation is rolled back' (`jacquard deploy target --push --store-path … --guard-timeout 30` unexpectedly succeeded); pull-deploy 'a release delivers an app unit next to the unchanged system' (status [3,false]); app-deploy 'v1 deploys and is healthy' (`readlink /nix/var/nix/profiles/jacquard/apps/hello` on root@target failed (exit 1): a first app deploy's missing profile now errors). Review: (1) HIGH guard.rs:350-370: 'pending + current != new' can't tell a died activation from one still running: on NixOS the switch runs in its own unit (backends.rs:162) and /run/current-system moves late, so a reconnect in that gap rolls back while NEW is switching; the rollback's `systemd-run --unit=jacquard-switch-to-configuration` fails because the unit exists, with the guard disarmed: the machine runs NEW, the profile says OLD, unguarded; on darwin/home-manager `activate` keeps running (no SIGHUP without a pty) and races the rollback's. Check current before disarming and keep the guard armed (poll to the deadline) while current != new; on NixOS check `systemctl is-active jacquard-switch-to-configuration.service` first. (2) The reconnect rollback runs after disarm (guard.rs:338, 364): keep the guard armed during it, as the failure branch at 322-324 does. (3) disarm's is-active-then-stop race (guard.rs:233-240): stop first, then the service state decides (stop fails = fired and finished; stop ok + inactive = pending; else fired and running); empty stdout (D-Bus error) reads as fired; in the failure path (guard.rs:327) an unreachable is-active skips stop. (4) launchctl remove kills a running rollback and reports pending; claim 01a20231-…5da29a5078's why ('launchd needs neither') contradicts the launchd todo. (5) resolve (backends.rs:57-91): a chain ending at an existing non-link outside the store returns None ('first deploy', unguarded) not InvalidStorePath; the /etc/evil test passes by accident; cycles reported as invalid store path, untested; a missing app profile must stay 'no generation' (the app-deploy failure). (6) Proposal 01a20231's claim …5af2 overstates: agent.rs:93 and app.rs:271/335/392/437 still run bare nix-env. NEW's nix-env on NixOS runs a Nix upgrade's schema migration before the daemon restarts (nixos-rebuild avoids it). Tests to add: a `failed` guard service, cycle/hop limit, disarm with is-active unreachable. Run the VM tests (push-deploy, pull-deploy, app-deploy) in the NixOS WSL distro before merging.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1795382755144,
+  "from_draft": "01a201cc-32c0-7236-b280-523115387a29",
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "claude-code 2.1.330",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "4c8cf0b",
+    "tend": "tend 0.1.0",
+    "via": "hub"
+  }
+}
