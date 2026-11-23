@@ -18,8 +18,6 @@ jacquard-git = { path = "crates/jacquard-git" }
 jacquard-tailscale = { path = "crates/jacquard-tailscale" }
 jacquard-activate = { path = "crates/jacquard-activate" }
 jacquard-api = { path = "crates/jacquard-api" }
-jacquard-controller = { path = "crates/jacquard-controller" }
-jacquard-agent = { path = "crates/jacquard-agent" }
 
 # external
 clap = { version = "4", features = ["derive", "env"] }
