@@ -6,9 +6,12 @@
 //! 3. `nix copy --to ssh-ng://<dest>`.
 //! 4. Activate remotely: `system` and standalone `home-manager` units
 //!    behind the connectivity guard (§13.6: a systemd, user-systemd or
-//!    launchd timer), then platform health, rolling back on failure
-//!    (policy `rollback = on-failure`); `agent` units (profile + restart);
-//!    `app` units, then their health probes, rolling back on failure.
+//!    launchd timer), then platform health with the guard still armed,
+//!    rolling back on failure (policy `rollback = on-failure`); `agent`
+//!    units (profile + restart); `app` units, then their health probes,
+//!    rolling back on failure. A guard window too short to confirm
+//!    anything is refused before building, a short one warned about
+//!    ([`guard::check_window`]).
 //! 5. Print a summary. Exit 0 only if every unit is active.
 //!
 //! `--unit app:<name> --rollback` reactivates an app's previous generation.
@@ -141,6 +144,11 @@ pub(crate) fn run(args: &DeployArgs) -> Result<ExitCode> {
         args.machine,
         source_ref.map_or_else(String::new, |r| format!(" from {r}"))
     );
+    if jobs.iter().any(|j| guard_kind(j).is_some())
+        && let Some(warning) = guard::check_window(window, HEALTH_SETTLE)?
+    {
+        println!("  warning   {warning}");
+    }
     if args.dry_run {
         for job in &jobs {
             print!("{}", dry_run(&nix, job, window)?);
@@ -397,7 +405,7 @@ fn rollback_unhealthy(
     policy: &Policy,
 ) -> Result<String> {
     if policy.rollback != RollbackPolicy::OnFailure {
-        return Ok("rollback  none (policy rollback = never)".into());
+        return Ok(LEFT_IN_PLACE.into());
     }
     activator.rollback(unit, previous)?;
     Ok(format!("rollback  ROLLED BACK to {previous} (unhealthy)"))
@@ -478,6 +486,12 @@ fn show(p: Option<&StorePath>) -> String {
     p.map_or_else(|| "(none)".into(), ToString::to_string)
 }
 
+/// What `rollback = never` leaves behind: the profile was set to the new
+/// generation before (or by) its activation, so it may point there even
+/// where the active system doesn't.
+const LEFT_IN_PLACE: &str = "rollback  none (policy rollback = never); the unit's profile may still point \
+     at the new generation, which the next boot or activation would use";
+
 fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
     match outcome {
         Outcome::Activated { previous, report } => {
@@ -504,7 +518,7 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             lines.push(if *rolled_back {
                 format!("rollback  ROLLED BACK to {previous} (unhealthy)")
             } else {
-                "rollback  none (policy rollback = never)".into()
+                LEFT_IN_PLACE.into()
             });
             false
         }
@@ -518,14 +532,15 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             lines.push(if *rolled_back {
                 format!("rollback  reactivated {previous}")
             } else {
-                "rollback  none (policy rollback = never)".into()
+                LEFT_IN_PLACE.into()
             });
             false
         }
         Outcome::RolledBackByGuard { previous, current } => {
             lines.push(format!("previous  {previous}"));
             lines.push(format!(
-                "result    ROLLED BACK by the guard (active now: {}); the switch outlasted the guard window?",
+                "result    ROLLED BACK by the guard (active now: {}); the switch outlasted the \
+                 guard window, or its end couldn't be confirmed after a dropped connection",
                 show(current.as_ref())
             ));
             false
@@ -534,6 +549,18 @@ fn summarize(outcome: &Outcome, lines: &mut Vec<String>) -> bool {
             lines.push(format!("previous  {previous}"));
             lines.push(format!(
                 "result    UNREACHABLE after the switch ({detail}); the machine rolls itself back to {previous}"
+            ));
+            false
+        }
+        Outcome::Interrupted {
+            previous,
+            error,
+            guard,
+        } => {
+            lines.push(format!("previous  {previous}"));
+            lines.push(format!("result    ERROR with the guard armed: {error}"));
+            lines.push(format!(
+                "rollback  the guard {guard} stays armed and rolls back to {previous} when its window ends"
             ));
             false
         }
@@ -566,9 +593,18 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
             .to_string()
             .replace(OUT, "$out")
     );
-    let mut remote: Vec<Vec<String>> = Vec::new();
-    // The target's nix-env is the first of NIX_ENVS it has; a dry run
-    // doesn't connect, so it shows the first.
+    let remote = |s: &mut String, argv: &[String]| -> Result<()> {
+        let cmd = ssh.command(argv).map_err(ActivateError::from)?;
+        let line = cmd
+            .to_string()
+            .replace(OUT, "$out")
+            .replace(CURRENT, "$current");
+        let _ = writeln!(s, "    remote   {line}");
+        Ok(())
+    };
+    // The target's nix-env is the first of NIX_ENVS it has (the guard's
+    // rollback: of Guard::rollback_nix_envs); a dry run doesn't connect,
+    // so it shows the first.
     let nix_env = NIX_ENVS[0];
     let steps = match &job.unit.spec {
         UnitSpec::Nixos { .. } => Nixos::activate_commands(nix_env, &path),
@@ -585,22 +621,52 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
         ]],
         _ => HomeManager::activate_commands(&path),
     };
-    if let Some(kind) = guard_kind(job) {
-        let name = "jacquard-guard-N";
-        remote.push(Guard::arm_command(kind, &job.unit, name, &current, window)?);
-        remote.extend(steps);
-        remote.push(Guard::disarm_command_for(kind, name));
-    } else {
-        remote.extend(steps);
+    let Some(kind) = guard_kind(job) else {
+        for argv in &steps {
+            remote(&mut s, argv)?;
+        }
+        return Ok(s);
+    };
+    let name = "jacquard-guard-N";
+    let rollback_nix_env = Guard::rollback_nix_envs(&job.unit, &current)
+        .into_iter()
+        .next();
+    remote(
+        &mut s,
+        &Guard::arm_command(
+            kind,
+            &job.unit,
+            name,
+            &current,
+            rollback_nix_env.as_deref(),
+            window,
+        )?,
+    )?;
+    for argv in &steps {
+        remote(&mut s, argv)?;
     }
-    for argv in &remote {
-        let cmd = ssh.command(argv).map_err(ActivateError::from)?;
-        let line = cmd
-            .to_string()
-            .replace(OUT, "$out")
-            .replace(CURRENT, "$current");
-        let _ = writeln!(s, "    remote   {line}");
+    // Health is judged with the guard still armed, a settle after the new
+    // generation is confirmed active (guard::guarded_activate).
+    let health = match &job.unit.spec {
+        UnitSpec::Nixos { .. } => Some(Nixos::verify_command()),
+        UnitSpec::Darwin {} => Some(Darwin::verify_command()),
+        _ => None,
+    };
+    let _ = writeln!(
+        s,
+        "    settle   {}s with the guard armed, then the health check",
+        HEALTH_SETTLE.as_secs()
+    );
+    match health {
+        Some(argv) => remote(&mut s, &argv)?,
+        None => {
+            let _ = writeln!(
+                s,
+                "    health   none: home-manager's activate succeeding is the check"
+            );
+        }
     }
+    remote(&mut s, &Guard::disarm_command_for(kind, name))?;
     Ok(s)
 }
 
@@ -688,14 +754,108 @@ mod tests {
             lines[3]
         );
         assert!(lines[3].contains("$current/bin/switch-to-configuration"));
+        assert!(
+            lines[3]
+                .contains("$current/sw/bin/nix-env -p /nix/var/nix/profiles/system --set $current"),
+            "{}",
+            lines[3]
+        );
         assert!(lines[4].contains("nix-env -p /nix/var/nix/profiles/system --set $out"));
         assert!(lines[5].contains("$out/bin/switch-to-configuration switch"));
-        assert!(lines[6].contains("systemctl stop jacquard-guard-N.timer"));
+        // Health, a settle after the switch, with the guard still armed.
+        assert_eq!(
+            lines[6],
+            "    settle   5s with the guard armed, then the health check"
+        );
+        assert!(
+            lines[7].ends_with(r#" -- root@box "systemctl is-system-running""#),
+            "{}",
+            lines[7]
+        );
+        assert!(lines[8].contains("systemctl stop jacquard-guard-N.timer"));
+        assert_eq!(lines.len(), 9);
         assert!(
             lines
                 .iter()
                 .skip(3)
+                .filter(|l| !l.contains("settle"))
                 .all(|l| l.contains("ssh ") && l.contains(" -- root@box "))
+        );
+    }
+
+    fn outcome_lines(outcome: &Outcome) -> (bool, Vec<String>) {
+        let mut lines = Vec::new();
+        let ok = summarize(outcome, &mut lines);
+        (ok, lines)
+    }
+
+    fn report() -> jacquard_activate::ActivationReport {
+        jacquard_activate::ActivationReport {
+            path: StorePath::new("/nix/store/new").unwrap(),
+            elapsed: Duration::from_secs(3),
+            log: String::new(),
+        }
+    }
+
+    #[test]
+    fn summarize_reports_an_unhealthy_generation_and_what_was_left() {
+        let previous = StorePath::new("/nix/store/old").unwrap();
+        let unhealthy = |rolled_back| Outcome::Unhealthy {
+            previous: previous.clone(),
+            report: report(),
+            why: "system is degraded; failed units: foo.service".into(),
+            rolled_back,
+        };
+        let (ok, lines) = outcome_lines(&unhealthy(true));
+        assert!(!ok);
+        assert_eq!(
+            lines,
+            [
+                "previous  /nix/store/old",
+                "result    activated in 3.0s; reconnected",
+                "health    FAILED: system is degraded; failed units: foo.service",
+                "rollback  ROLLED BACK to /nix/store/old (unhealthy)",
+            ]
+        );
+        // rollback = never: says the profile may still point at the new one.
+        let (ok, lines) = outcome_lines(&unhealthy(false));
+        assert!(!ok);
+        assert_eq!(lines[3], LEFT_IN_PLACE);
+        assert!(LEFT_IN_PLACE.contains("may still point at the new generation"));
+    }
+
+    #[test]
+    fn summarize_says_an_armed_guard_rolls_back_after_an_error() {
+        let (ok, lines) = outcome_lines(&Outcome::Interrupted {
+            previous: StorePath::new("/nix/store/old").unwrap(),
+            error: "`readlink /run/current-system` on root@box failed (exit 127)".into(),
+            guard: "jacquard-guard-7".into(),
+        });
+        assert!(!ok);
+        assert_eq!(
+            lines[1..],
+            [
+                "result    ERROR with the guard armed: `readlink /run/current-system` on root@box failed (exit 127)",
+                "rollback  the guard jacquard-guard-7 stays armed and rolls back to /nix/store/old when its window ends",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_too_short_to_confirm_is_refused_before_anything_runs() {
+        let a = args(&[
+            "box",
+            "--push",
+            "--store-path",
+            "/nix/store/abc-nixos-system",
+            "--guard-timeout",
+            "10",
+        ]);
+        let err = run(&a).unwrap_err().to_string();
+        // On Windows `deploy` refuses first (no Nix); elsewhere the window.
+        assert!(
+            err.contains("at least 20s") || (cfg!(windows) && err.contains("WSL")),
+            "{err}"
         );
     }
 }

@@ -33,7 +33,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jacquard_activate::guard::{GuardKind, GuardOptions, HEALTH_SETTLE, Outcome, guarded_activate};
+use jacquard_activate::guard::{
+    GuardKind, GuardOptions, HEALTH_SETTLE, Outcome, check_window, guarded_activate,
+};
 use jacquard_activate::{
     Activator, AgentUnit, ExecError, ExecOutput, Executor, Health, Local, StorePath, activator_for,
 };
@@ -348,6 +350,24 @@ fn apply_unit(
             "this path failed before; waiting for a newer release",
         ));
     }
+    // System units switch behind the guard; home-manager units run as
+    // their user and are guarded in push mode only.
+    let guard = match unit.spec {
+        UnitSpec::Nixos { .. } | UnitSpec::Darwin {} => {
+            GuardKind::for_unit(unit, cfg!(target_os = "macos"))
+        }
+        _ => None,
+    };
+    let window = cfg
+        .guard_timeout
+        .unwrap_or(Duration::from_secs(policy.connectivity_timeout));
+    // A window too short to confirm anything is refused before realising;
+    // a short one is logged.
+    if guard.is_some()
+        && let Some(warning) = check_window(window, HEALTH_SETTLE).map_err(|e| err(&e))?
+    {
+        log(&format!("{}: {warning}", unit.id));
+    }
     // Realise from the fleet cache. A store-path installable is
     // substituted by the daemon, which checks the cache's signature.
     nix.build(&[path.as_str()])
@@ -358,18 +378,7 @@ fn apply_unit(
     let _ = state.save(&cfg.state_dir);
     let rollback = policy.rollback == RollbackPolicy::OnFailure;
 
-    // System units switch behind the guard; home-manager units run as
-    // their user and are guarded in push mode only.
-    let guard = match unit.spec {
-        UnitSpec::Nixos { .. } | UnitSpec::Darwin {} => {
-            GuardKind::for_unit(unit, cfg!(target_os = "macos"))
-        }
-        _ => None,
-    };
     let result = if let Some(kind) = guard {
-        let window = cfg
-            .guard_timeout
-            .unwrap_or(Duration::from_secs(policy.connectivity_timeout));
         let opts = GuardOptions {
             name: guard_name(),
             kind,
@@ -499,14 +508,42 @@ fn guarded_result(
                 format!(
                     "controller unreachable within {}s of the switch ({detail}); the guard {} {previous}",
                     window.as_secs(),
-                    if restored {
-                        "restored"
-                    } else {
-                        "has not (yet) restored"
-                    }
+                    restored_or_not(restored)
                 ),
             )
         }
+        Outcome::Interrupted {
+            previous,
+            error,
+            guard,
+        } => {
+            // Left armed: its timer restores `previous` at the window's end.
+            let restored = wait_for(
+                activator,
+                unit,
+                &previous,
+                window + Duration::from_secs(180),
+            );
+            done(
+                if restored {
+                    UnitOutcome::RolledBack
+                } else {
+                    UnitOutcome::Failed
+                },
+                format!(
+                    "error with the guard armed ({error}); the guard {guard} {} {previous}",
+                    restored_or_not(restored)
+                ),
+            )
+        }
+    }
+}
+
+fn restored_or_not(restored: bool) -> &'static str {
+    if restored {
+        "restored"
+    } else {
+        "has not (yet) restored"
     }
 }
 
@@ -581,6 +618,100 @@ mod tests {
         assert_eq!(s.failed.len(), 1);
         std::fs::write(dir.join("state.json"), "garbage").unwrap();
         assert_eq!(State::load(&dir), State::default());
+    }
+
+    /// An activator whose active generation is always `current`.
+    #[derive(Debug)]
+    struct At(&'static str);
+
+    impl Activator for At {
+        fn current(
+            &self,
+            _: &jacquard_plan::Unit,
+        ) -> Result<Option<StorePath>, jacquard_activate::ActivateError> {
+            StorePath::new(self.0).map(Some)
+        }
+        fn activate(
+            &self,
+            _: &jacquard_plan::Unit,
+            _: &StorePath,
+        ) -> Result<jacquard_activate::ActivationReport, jacquard_activate::ActivateError> {
+            unimplemented!("guarded_result never activates")
+        }
+        fn rollback(
+            &self,
+            _: &jacquard_plan::Unit,
+            _: &StorePath,
+        ) -> Result<jacquard_activate::ActivationReport, jacquard_activate::ActivateError> {
+            unimplemented!("guarded_result never rolls back")
+        }
+        fn verify(
+            &self,
+            _: &jacquard_plan::Unit,
+        ) -> Result<Health, jacquard_activate::ActivateError> {
+            Ok(Health::Healthy)
+        }
+    }
+
+    const OLD: &str = "/nix/store/old-system";
+    const NEW: &str = "/nix/store/new-system";
+
+    fn system() -> jacquard_plan::Unit {
+        serde_json::from_str(r#"{"id":"system","kind":"nixos"}"#).unwrap()
+    }
+
+    #[test]
+    fn guarded_result_maps_an_unhealthy_generation() {
+        let unhealthy = |rolled_back| Outcome::Unhealthy {
+            previous: StorePath::new(OLD).unwrap(),
+            report: jacquard_activate::ActivationReport {
+                path: StorePath::new(NEW).unwrap(),
+                elapsed: Duration::from_secs(1),
+                log: "switched\n".into(),
+            },
+            why: "system is degraded; failed units: foo.service".into(),
+            rolled_back,
+        };
+        let window = Duration::from_secs(90);
+        // Rolled back by guarded_activate (guard still armed): rolled-back,
+        // and no switch to restart the agent for.
+        let r = guarded_result(&At(OLD), &system(), unhealthy(true), window);
+        assert_eq!(r.outcome, UnitOutcome::RolledBack);
+        assert_eq!(
+            r.detail,
+            format!(
+                "unhealthy (system is degraded; failed units: foo.service); rolled back to {OLD}"
+            )
+        );
+        assert_eq!(r.log, "switched\n");
+        assert!(!r.switched);
+        // rollback = never: failed, and the new generation stays switched to.
+        let r = guarded_result(&At(NEW), &system(), unhealthy(false), window);
+        assert_eq!(r.outcome, UnitOutcome::Failed);
+        assert_eq!(
+            r.detail,
+            "unhealthy: system is degraded; failed units: foo.service"
+        );
+        assert!(r.switched);
+    }
+
+    #[test]
+    fn guarded_result_says_an_armed_guard_restores_after_an_error() {
+        let interrupted = || Outcome::Interrupted {
+            previous: StorePath::new(OLD).unwrap(),
+            error: "`readlink /run/current-system` failed (exit 127)".into(),
+            guard: "jacquard-guard-7".into(),
+        };
+        // The guard has restored the previous generation: rolled back.
+        let r = guarded_result(&At(OLD), &system(), interrupted(), Duration::ZERO);
+        assert_eq!(r.outcome, UnitOutcome::RolledBack);
+        assert!(
+            r.detail.contains("error with the guard armed")
+                && r.detail
+                    .contains("the guard jacquard-guard-7 restored /nix/store/old-system"),
+            "{}",
+            r.detail
+        );
     }
 
     #[test]

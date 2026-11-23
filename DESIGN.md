@@ -899,7 +899,8 @@ As built (M2):
   (`HEALTH_SETTLE`, never into the last 15 s of the guard window), with the
   guard still armed, so units that fail just after a switch are caught. Only
   a healthy generation disarms the guard; an unhealthy one is rolled back
-  while the guard is armed, then disarmed.
+  under a fresh guard (armed before the first is stopped), then disarmed
+  (§13.8). A guard window under settle + 15 s is refused before realising.
 - **Drift**: `jacquard drift [machines] --controller URL [--local]`
   compares the newest release (`status.latest`) with what each unit's
   activator reports active (over SSH, or locally), and checks that a
@@ -918,12 +919,28 @@ As built (M1):
   compatible), default `root@<address>`. ssh joins its arguments into one
   shell string, so every remote argv is quoted by a single audited function
   (`jacquard-activate::quote`; refuses NUL and backslash).
-- **Guard**: before the switch, `systemd-run --on-active=<window>` arms a
-  transient timer that sets the system profile back to the previous
-  generation and switches to it. After the switch the deployer opens a
-  fresh connection and stops the timer; if it can't before the window
-  ends, the machine rolls itself back. The window starts before the switch,
-  so it must cover it (a slow switch fails safe: rolled back, reported).
+- **Guard**: before the switch, a transient timer is armed on the target
+  (`systemd-run --on-active=<window>` on NixOS) that sets the system
+  profile back to the previous generation and switches to it. Its profile
+  step uses the previous generation's own `sw/bin/nix-env`, or the Nix
+  installer's default profile's where that generation has none (nix-darwin
+  that doesn't manage Nix, e.g. Determinate), whichever `test -x` finds
+  first when it is armed. After the switch the deployer opens a fresh
+  connection and keeps the guard armed until the new generation is
+  confirmed active: after a dropped connection NixOS's switch unit is
+  asked whether it still runs, darwin's `/run/current-system` (linked last
+  by `activate`) confirms it, and home-manager, whose `current-home` moves
+  part-way through `activate`, is never confirmed: the guard rolls it back.
+  If the deployer can't get back in before the window ends, the machine
+  rolls itself back. The window starts before the switch, so it must cover
+  it, the settle and the confirmation (a slow switch fails safe: rolled
+  back, reported): a window under settle + 15 s is refused, one under that
+  + 60 s warned about. A rollback by the deployer runs under a fresh guard
+  armed before the first is stopped, so it never races the first near its
+  deadline; a first guard that fired before it could be stopped is left to
+  finish. An error with a guard armed is reported with the guard that will
+  roll back. With `rollback = never` nothing is rolled back, and the output
+  says the profile may still point at the new generation.
 - The switch runs in a transient unit (like `nixos-rebuild`), so it
   survives a dropped SSH session.
 - The guard has three timer backends behind one `Guard`: `systemd-run`
@@ -935,11 +952,16 @@ As built (M1):
   generation (nothing to roll back to) and `agent` units activate
   unguarded. Agents guard `system` units only (home-manager runs as its
   user).
-- Push mode verifies health (`systemctl is-system-running`) a settle
-  (`HEALTH_SETTLE`, 5 s) after the new generation is confirmed active, with
-  the guard still armed, and disarms only a healthy generation. An
-  unhealthy unit is rolled back to its previous generation with the guard
-  armed (policy `rollback = on-failure`), then disarmed, as the agent does.
+- **Health**: push mode verifies health a settle (`HEALTH_SETTLE`, 5 s,
+  never into the last 15 s of the window) after the new generation is
+  confirmed active, with the guard still armed, and disarms only a healthy
+  generation: `systemctl is-system-running` on NixOS, `activate` ran to the
+  end on darwin (`/run/current-system` and the system profile are the same
+  file), and nothing beyond `activate`'s success for home-manager. An
+  unhealthy unit is rolled back to its previous generation (policy
+  `rollback = on-failure`) under the fresh guard, then that guard is
+  disarmed, as the agent does. The dry run shows the settle and the health
+  check between the switch and the disarm.
 - `--store-path` deploys a prebuilt system closure instead of evaluating.
 - The closure is copied with `nix copy --no-check-sigs` (as deploy-rs
   does): the operator built it and connects as root, whom the target's

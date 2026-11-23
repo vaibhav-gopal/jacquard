@@ -77,12 +77,29 @@ pub const NIX_ENVS: [&str; 2] = [
 /// The target's `nix-env` (the first of [`NIX_ENVS`] that is executable
 /// there). Every activator that sets a profile runs this one.
 pub(crate) fn nix_env(exec: &dyn Executor, timeout: Duration) -> Result<String, ActivateError> {
-    for candidate in NIX_ENVS {
-        if test(exec, timeout, "-x", candidate)? {
-            return Ok(candidate.to_owned());
+    first_executable(exec, timeout, &NIX_ENVS)
+}
+
+/// The first of `candidates` that is executable on the target (`test -x`,
+/// in order), else [`ActivateError::NoNixEnv`] naming them all.
+pub(crate) fn first_executable(
+    exec: &dyn Executor,
+    timeout: Duration,
+    candidates: &[impl AsRef<str>],
+) -> Result<String, ActivateError> {
+    for candidate in candidates {
+        if test(exec, timeout, "-x", candidate.as_ref())? {
+            return Ok(candidate.as_ref().to_owned());
         }
     }
-    Err(ActivateError::NoNixEnv(exec.target()))
+    Err(ActivateError::NoNixEnv {
+        target: exec.target(),
+        looked: candidates
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>()
+            .join(" and "),
+    })
 }
 
 /// The most links [`resolve`] follows before giving up.
@@ -208,6 +225,11 @@ impl<'a> Nixos<'a> {
             ]),
         ]
     }
+
+    /// The health check [`Activator::verify`] runs first.
+    pub fn verify_command() -> Vec<String> {
+        argv(&["systemctl", "is-system-running"])
+    }
 }
 
 impl Activator for Nixos<'_> {
@@ -243,9 +265,7 @@ impl Activator for Nixos<'_> {
     }
 
     fn verify(&self, _unit: &Unit) -> Result<Health, ActivateError> {
-        let out = self
-            .exec
-            .run(&argv(&["systemctl", "is-system-running"]), self.timeout)?;
+        let out = self.exec.run(&Self::verify_command(), self.timeout)?;
         let state = out.stdout.trim();
         if state == "running" {
             return Ok(Health::Healthy);
@@ -301,6 +321,11 @@ impl<'a> Darwin<'a> {
             vec![path.join("activate")],
         ]
     }
+
+    /// The check [`Activator::verify`] runs first: `activate` ran to the end.
+    pub fn verify_command() -> Vec<String> {
+        argv(&["test", CURRENT_SYSTEM, "-ef", SYSTEM_PROFILE])
+    }
 }
 
 impl Activator for Darwin<'_> {
@@ -329,7 +354,7 @@ impl Activator for Darwin<'_> {
     /// This is activation completed, not service health. When they differ,
     /// both are resolved to say what each is.
     fn verify(&self, _unit: &Unit) -> Result<Health, ActivateError> {
-        let cmd = argv(&["test", CURRENT_SYSTEM, "-ef", SYSTEM_PROFILE]);
+        let cmd = Self::verify_command();
         let out = self.exec.run(&cmd, self.timeout)?;
         match out.code {
             Some(0) => return Ok(Health::Healthy),
@@ -351,6 +376,16 @@ impl Activator for Darwin<'_> {
 /// home-manager: run the generation's `activate` as the user (the executor
 /// must already run as that user, e.g. `ssh user@host`). The script sets
 /// home-manager's own profile, so it is also the rollback mechanism.
+///
+/// `activate` returning success is the only sign it finished: it moves the
+/// `current-home` GC root part-way (its `linkGeneration` step, before files
+/// and user services are reloaded), so [`Activator::current`] reading the
+/// new generation doesn't mean it ran to the end
+/// ([`Activator::current_marks_completion`] is false), and there is no
+/// health check beyond it ([`Activator::verify`] says healthy). After a
+/// dropped connection the deployer therefore never confirms the
+/// generation: the guard rolls it back at its deadline
+/// ([`crate::guard::guarded_activate`]).
 #[derive(Debug, Clone, Copy)]
 pub struct HomeManager<'a> {
     exec: &'a dyn Executor,
@@ -398,8 +433,13 @@ impl Activator for HomeManager<'_> {
         self.activate(unit, to)
     }
 
+    /// Nothing to check beyond `activate`'s own success (see the type).
     fn verify(&self, _unit: &Unit) -> Result<Health, ActivateError> {
         Ok(Health::Healthy)
+    }
+
+    fn current_marks_completion(&self) -> bool {
+        false
     }
 }
 
@@ -488,7 +528,7 @@ mod tests {
         let none = Fake::new(|_| exit(1, ""));
         assert!(matches!(
             nix_env(&none, Duration::from_secs(1)),
-            Err(ActivateError::NoNixEnv(_))
+            Err(ActivateError::NoNixEnv { looked, .. }) if looked == NIX_ENVS.join(" and ")
         ));
         let broken = Fake::new(|_| exit(127, "sh: test: not found"));
         assert!(matches!(
