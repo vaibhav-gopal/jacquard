@@ -154,14 +154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jacquard-git"
-version = "0.1.0"
-dependencies = [
- "jacquard-nix",
- "thiserror",
-]
-
-[[package]]
 name = "jacquard-nix"
 version = "0.1.0"
 dependencies = [
@@ -175,16 +167,6 @@ dependencies = [
 
 [[package]]
 name = "jacquard-plan"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "jacquard-tailscale"
 version = "0.1.0"
 dependencies = [
  "indexmap",

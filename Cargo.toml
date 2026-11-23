@@ -14,8 +14,6 @@ repository = "https://github.com/vaibhav-gopal/jacquard"
 # internal
 jacquard-plan = { path = "crates/jacquard-plan" }
 jacquard-nix = { path = "crates/jacquard-nix" }
-jacquard-git = { path = "crates/jacquard-git" }
-jacquard-tailscale = { path = "crates/jacquard-tailscale" }
 
 # external
 clap = { version = "4", features = ["derive", "env"] }
