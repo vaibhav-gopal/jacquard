@@ -1,0 +1,34 @@
+{
+  "id": "01a2077d-9196-7377-a389-a63e4da33e1a",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Record as it happened: the competitor check the trim's pitch leans on couldn't run from this hub worker.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "journal.add",
+      "id": "01a2077d-8d13-71fa-8861-9723b2d60c8b",
+      "kind": "obstacle",
+      "node": null,
+      "title": "Clan's app model couldn't be checked from a hub worker: web search and fetch were denied",
+      "body": "The trim's analysis says Clan, the closest competitor, had no app-author-owned plain-data manifest as of mid-2026. A hub worker on 2026-11-23 tried to confirm it (docs.clan.lol: the services introduction and the clanServices reference) and couldn't: WebSearch needed a permission not granted, and WebFetch was denied. The claim stays unverified; the todo 'Say how Jacquard compares: Clan, and deploy-rs or colmena with agenix by hand' checks it before anything public says it.",
+      "supersedes": null
+    }
+  ],
+  "at": 1795421999510,
+  "from_draft": "01a20772-0494-75e8-8c0c-4a43dbe253b4",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "29259314-0c7b-4532-9405-dcc9caa2d185",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-jacquard-core-trim-3e83740545e6",
+    "branch": "hub/jacquard-core-trim-3e83740545e6",
+    "commit": "f85c17f",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "057330e4-171a-4c2f-97cf-d3349b95496d",
+    "worker": "3e83740545e6"
+  }
+}

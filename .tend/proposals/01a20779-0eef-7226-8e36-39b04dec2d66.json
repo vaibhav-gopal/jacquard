@@ -1,0 +1,211 @@
+{
+  "id": "01a20779-0eef-7226-8e36-39b04dec2d66",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "The user's decision of 2026-11-23: trim Jacquard to a decentralised core (no central server) so strangers find the value and use it. This records the decision, then the core's shape as root claims and node intents. Code isn't deleted in this round: nodes to cut are retired by the trim todos, in the same commit that removes their code, so design and code agree at every commit.; The core's shape, node by node: what each kept node becomes, and the new pieces (secrets in the agenix format, Tailscale serve ingress rendered by the module, the template). Also the user's decision, relayed by the hub session, to drop Weft entirely.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eaff259ca40",
+      "node": null,
+      "text": "Trim Jacquard to a decentralised core: no controller, no agent, no guard; each machine renders its own placed apps",
+      "why": "The user's decision of 2026-11-23. Their bottom line: other people are attracted to the value proposition and actually use it. In their words: \"A decentralized, core system is better anyways.\"\n\nWhy, from the analysis the decision rests on (re-measured here where it could be): Jacquard is ~26k lines of Rust (25,868 counted) and ~7k of Nix (7,087), seven weeks old, and has never deployed to a real machine; vg-deployments places no apps. Over the last 30 days (32f745b..0096608) guard.rs alone is 3,035 of the 5,201 changed source lines (58%), and activation, deploy and the agent together 4,710 (91%): the work went into a connectivity guard that duplicates deploy-rs's magic rollback. What only Jacquard offers is the contract layer: an app-owned plain-data manifest, a placement file, port assignment, rendering and `jacquard plan --json`. The controller, agent, dashboard, guard and edge have no lasting edge over deploy-rs, comin, agenix and tailscale serve.\n\nWho it is for: a NixOS homelabber or small self-hoster with 2-10 machines on Tailscale who writes their own services. The pitch: \"Your app's flake says how it runs, one TOML says where it runs, and Jacquard assigns ports, provisions Postgres and secrets, writes the systemd unit and puts it at https://app.<tailnet>.ts.net.\"\n\nKept: the app manifest (nix/lib/manifest.nix), placement.toml, the port lock, mkDeployments, the systemd renderer (launchd only if it stays cheap), the module each machine's configuration imports, typed needs (secrets, moving to the agenix format, and Postgres), Tailscale serve ingress, and the CLI's `check`, `plan --json` (tend and thalam read it), `place` and `dev`. Deploys go through existing tools: deploy-rs or `nixos-rebuild --target-host` to push, optionally comin on each machine to pull; rollback is deploy-rs's.\n\nCut: the controller (store, server, identity, releases), the agent and its pull protocol, the connectivity guard and Jacquard's own activators (jacquard-activate), jacquard-api and the Weft dependency, the dashboard, notifications, M4's input bumps, approvals and waves, lock-splice rollback, M7's Cloudflare edge, personal names and enrollment, M5's container, image and compose renderers, devices and backups, and the Headscale suite.\n\nThe three unmerged guard branches (hub/goal-close-the-gaps-a-08a47764d182, the fix-a-regression branch, hub/goal-finish-the-guard-gaps-eba0035c2a0b) are abandoned: their code goes with the guard. Proposals filed from them (01a20747, and the fresh check 01a20756) are the user's to reject.\n\nWhat this gives up, on purpose: an app is no longer a unit with its own generations, deployed without touching the system. It is part of the machine's NixOS generation, so an app change is a system switch (Nix rebuilds only what changed). Offline machines catch up only if they run comin. Regression-only gating of input bumps goes; a bump is a `nix flake update` the user reviews.\n\nThis round is design and planning: no code is deleted until the trim todos run, each removing code and retiring its nodes in one commit."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Deploy your own apps onto your NixOS machines on a Tailscale tailnet: an app's flake says how it runs (a plain-data manifest), one placement.toml says where, and Jacquard renders each machine's placed apps into that machine's own NixOS configuration (ports, Postgres, secrets, hardened systemd units, tailscale serve), validated by `jacquard check` and deployed by the tools people already use (deploy-rs, nixos-rebuild, comin)."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb0ca653f72",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "There is no central server: each machine's own flake imports the deployments module, which renders that machine's placed apps into its configuration. Jacquard reads the deployments repo (placement, the app projects as its flake inputs, the port lock, secrets) and, for `plan`, optionally a machine source; it writes only the deployments repo's jacquard.lock and its agenix rules file. Deploying, rollback and pulling updates are the deploy tool's (deploy-rs, nixos-rebuild --target-host, comin), never Jacquard's.",
+      "why": "The user's decision of 2026-11-23 (decentralised core): the controller, agent and guard duplicated deploy-rs, comin and agenix without a lasting edge, and took 91% of a month's changes without a real deploy.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a2aff58847"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb1699567c7",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "An app is part of its machine's NixOS generation: placed apps become systemd services (with their health probes), age.secrets entries, Postgres databases and roles, and tailscale serve units in the machine's configuration, so they deploy, roll back and are garbage-collected with the system. There are no per-app profiles or units outside the system.",
+      "why": "Without an agent nothing would activate a separate app unit; inside the system generation every deploy tool already activates and rolls it back. The cost, accepted on 2026-11-23: an app change is a system switch, though Nix rebuilds only what changed.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a34eb68aa4"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb2012b9229",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Jacquard activates nothing itself. Each app's health probe runs as part of its unit's start (ExecStartPost, within the probe's grace), so an unhealthy app fails the machine's switch, and the deploy tool's rollback (deploy-rs's autoRollback on a failed activation, magicRollback on a lost connection) reverts the whole generation.",
+      "why": "deploy-rs already rolls back failed and connection-breaking activations; making app health part of activation is what lets its rollback cover apps, with no Jacquard code at deploy time.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a706d3e445"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb3b942d1a2",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Out of scope: running a deploy server, agents or a dashboard; activation, rollback and pull updates (deploy-rs, nixos-rebuild and comin do them); input bumps, approvals and waves; containers, prebuilt images and compose; public exposure beyond Tailscale (Cloudflare, Funnel); backups (the state directory is declared so the user's backup tool can find it); native Windows; Linux without systemd; managed container platforms; scheduling or bin-packing (placement is declared, not computed); and being a CI system for projects.",
+      "why": "The user's decision of 2026-11-23: what stays is what only Jacquard offers, the contract layer; everything else is an existing tool's.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a5a01908ea"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb4b91f23a2",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Destinations are NixOS and NixOS-WSL machines whose configuration imports the deployments module. nix-darwin comes later only if the launchd renderer stays cheap (through nix-darwin's launchd.daemons); non-NixOS Linux and macOS without nix-darwin are out of scope.",
+      "why": "Without an agent, a machine runs apps only through its own configuration; NixOS is where the persona (a NixOS homelabber) is.",
+      "replaces": "01a10b00-0434-755e-8770-2830d20a7f02"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb5ff2a0b44",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Small footprint: a Nix library, a NixOS module and one CLI (`check`, `plan --json`, `place`, `dev`) with no daemon and no database. Jacquard's flake takes only nixpkgs and crane (agenix is the user's flake input, not Jacquard's); the deployments repo depends on Jacquard, and app projects depend on nothing.",
+      "why": "Each part dropped on 2026-11-23 was a daemon or its state; what remains runs at evaluation time or on the user's machine when asked.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39ab086ea3bb"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb65c5a79fc",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Git is the authority: only committed revisions are evaluated, and only what is built from a Nix flake is deployed.",
+      "why": "Prebuilt images went with the container runtimes on 2026-11-23.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a678e47eee"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb7226a63ff",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Processes are spawned with argv arrays, never through shell strings.",
+      "why": "Typed actions, timeouts and locks belonged to the controller's API, cut on 2026-11-23; argv-only spawning still holds for the CLI and every rendered unit.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a85b01d669"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-3aec-70ee-9efb-3eb883c1628b",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Nothing Jacquard runs needs a password or sudo: the CLI only evaluates Nix and edits files in the deployments repo, and rendered units drop privileges (a dynamic user per app) under systemd.",
+      "why": "The agent that ran as root is cut (2026-11-23); activation is the deploy tool's, as root on the target.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a91620e478"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-fa9d-70a9-9c82-89caa1bd6922",
+      "node": null,
+      "text": "Weft is dropped: Jacquard's types are owned in Rust (serde), and nothing generates them",
+      "why": "The user decided on 2026-11-23 to drop and archive Weft completely (relayed by the hub session that dispatched this work). For Jacquard, removing the Weft dependency is required, not a side effect of the trim: jacquard-api, schema/jacquard.weft, crates/jacquard-api/src/weft.rs and web/src/weft-runtime.ts go, and so does every `weft gen` or `weft check --verify` step (jacquard-api's test ran the latter when a weft binary was on PATH). The plan's types are jacquard-plan's serde types, and the manifest's schema is nix/lib/manifest.nix: both owned here, nothing generated. With the dashboard cut no TypeScript consumer remains, so neither ts-rs nor typeshare comes in. Work that waited on Weft is dropped with it, such as the not-applied outcome in proposal 01a20747 that needed a `weft gen` (that proposal is the user's to reject with the guard branches)."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+      "text": "The NixOS module each machine's configuration imports, as the deployments flake's nixosModules.default (mkDeployments builds it, so it already knows the placement): it renders the apps placed on this machine (jacquard.machine, default networking.hostName) into the configuration as systemd services and timers with their health probes, age.secrets entries, Postgres databases and roles, and Tailscale serve units, so the machine's own switch starts, restarts and stops them."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-fa9d-70a9-9c82-89cb2b10c314",
+      "node": "01a10afe-f5e3-7798-a5ba-39cd9e3b5c0e",
+      "text": "One module serves both layouts: a single flake that holds the machines' configurations and placement.toml side by side (the template's layout), and a machine flake that takes a separate deployments repo as an input. Either way the machine's configuration imports it once; Jacquard never wraps or rebuilds a machine's configuration (no extendModules).",
+      "why": "The user's decision of 2026-11-23: each machine's flake imports the layer. A stranger already has one flake for their machines; making them restructure it, or deploy through a second flake that wraps theirs, is the friction the core exists to remove."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "text": "mkDeployments: reads a deployments repo (placement.toml, machines.toml, the app projects as flake inputs, jacquard.lock, secrets/) and gives nixosModules.default for the machines to import, the errors `jacquard check` reports, and the apps of the plan."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39c34d54697b",
+      "text": "Render a placed app for its machine as NixOS options: a hardened systemd service (or timer) per process with its health probe as ExecStartPost and its secrets through LoadCredential; and, for `jacquard dev`, the process list. launchd (through nix-darwin's launchd.daemons) only if it stays cheap."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39c0487f9b4a",
+      "text": "A postgres need is served by the machine's own services.postgresql: the module adds one database and one role per app (ensureDatabases, ensureUsers with ensureDBOwnership), and the app connects over the Unix socket with peer authentication as its own systemd user, so there is no password to generate, encrypt or store."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-fa9d-70a9-9c82-89cc3b1fdf5e",
+      "node": "01a10afe-f5e3-7798-a5ba-39c0487f9b4a",
+      "text": "{needs.<n>.url} is a socket URL (postgresql:///<db>?host=/run/postgresql), .host the socket directory, .port the machine's Postgres port, .database and .user the app's; .passwordFile is refused by `jacquard check` with a message saying peer authentication needs none. The jacquard-postgres app unit, its port in jacquard.lock and the passwords `check --fix-lock` generated go.",
+      "why": "Without an agent there is no Jacquard-run Postgres unit to activate, and NixOS's services.postgresql already creates databases and roles; peer authentication over the socket removes a secret per app. It changes what schema v1's .passwordFile resolves to, which no placed app uses yet (vg-deployments places none)."
+    },
+    {
+      "op": "node.add",
+      "id": "01a20778-fa9d-70a9-9c82-89cdb583fcf7",
+      "parent": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "name": "Secrets",
+      "kind": "feature",
+      "intent": "Secret needs in the agenix format: secrets/<stem>.age, encrypted to the owner and to the host key of each machine whose apps use it, with agenix's own rules file secrets/secrets.nix, which `jacquard check --fix-lock` writes from placement and machines.toml (so `agenix -e` edits a secret); the module declares age.secrets.<app>-<need> and each unit reads it with LoadCredential, so {needs.<n>.path} stays /run/credentials/<unit>/<n>.",
+      "status": "planned"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-fa9d-70a9-9c82-89ce2fd08132",
+      "node": "01a20778-fa9d-70a9-9c82-89cdb583fcf7",
+      "text": "agenix's NixOS module is the user's flake input, not Jacquard's: the deployments module asserts it is imported (options.age exists) when a placed app on the machine has a secret need, and says how to add it. Decryption happens at the machine's activation with its SSH host key, as agenix does it; nothing in Jacquard decrypts.",
+      "why": "The user's decision of 2026-11-23 moves secrets to the agenix format so people use the tool they already know; Jacquard's flake keeps only nixpkgs and crane. The .age files are the same age format Jacquard already wrote, encrypted to the same host keys, so existing secrets carry over."
+    },
+    {
+      "op": "node.add",
+      "id": "01a20778-fa9d-70a9-9c82-89cf35a13608",
+      "parent": "01a10afe-f5e3-7798-a5ba-39b8727d7108",
+      "name": "Ingress",
+      "kind": "feature",
+      "intent": "Tailscale serve per exposed route, rendered by the module as a oneshot unit ordered after tailscaled: a tailnet route serves https://<host>.<tailnet>.ts.net through a Tailscale Service (svc:<host>) or, with via = path, https://<machine>.<tailnet>.ts.net/<host> (only for routes whose prefix is supported); its stop removes what it served. local routes get nothing.",
+      "status": "planned"
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39d2d247b360",
+      "text": "The plan, Jacquard's published export that tend and thalam read (`jacquard plan --json`): per machine, the apps placed on it with their source (deployments input and locked reference), processes, assigned ports, health, routes and their URLs, and needs; with a machine source, each machine's platform, system and address. Types are jacquard-plan's serde types."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20778-fa9d-70a9-9c82-89d08cb691ed",
+      "node": "01a10afe-f5e3-7798-a5ba-39d2d247b360",
+      "text": "Schema 3 drops what only the controller and agent read (units to activate and their drvPaths, `layered`, the agent and home units, policy: mode, wave, rollback, connectivityTimeout) and adds each app's source { input, locked } (thalam's graft 01a20520). thalam is told through that graft before a schema 3 plan ships, since its reader refuses an unknown schema.",
+      "why": "One version bump carries both changes, so readers migrate once; the plan's rule is that any change to its shape bumps the schema."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39af7c3fd6e9",
+      "text": "Reads a machine source's nixosConfigurations names and platforms without evaluating its apps, for `jacquard plan` (each machine's platform, system and address) and `jacquard check --machines` (placement names only machines it defines)."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-39f8908fbb01",
+      "text": "The jacquard binary (clap): `check`, `plan --json`, `place` and `dev`. It evaluates and edits files only; it deploys nothing. It runs wherever Nix runs (on Windows, through WSL)."
+    },
+    {
+      "op": "node.intent",
+      "id": "01a10afe-f5e3-7798-a5ba-3a08c16e7f96",
+      "text": "How Jacquard proves it works: pure nix eval tests (manifest, placement, port lock, placeholders, the NixOS options the module renders), a NixOS VM test that imports the deployments module and serves the example app (healthy, its secret, its database), a check that an unhealthy app fails the switch, and the CLI's Rust tests."
+    },
+    {
+      "op": "node.add",
+      "id": "01a20778-fa9d-70a9-9c82-89d145bc168f",
+      "parent": "01a10b00-0434-755e-8770-282f7423d497",
+      "name": "Template",
+      "kind": "feature",
+      "intent": "`nix flake init -t github:<owner>/jacquard` gives a flake with one NixOS machine, placement.toml, the hello app as an input and agenix wired in: the ten-minute path from nothing to https://hello.<tailnet>.ts.net, and the layout the README teaches.",
+      "status": "planned"
+    }
+  ],
+  "at": 1795421703918,
+  "from_draft": "01a20772-0494-75e8-8c0c-4a43dbe253b4",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "29259314-0c7b-4532-9405-dcc9caa2d185",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-jacquard-core-trim-3e83740545e6",
+    "branch": "hub/jacquard-core-trim-3e83740545e6",
+    "commit": "0096608",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "057330e4-171a-4c2f-97cf-d3349b95496d",
+    "worker": "3e83740545e6"
+  }
+}

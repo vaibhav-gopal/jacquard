@@ -1,0 +1,88 @@
+{
+  "id": "01a20747-0411-7114-aed5-9ced9c2512f8",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Finishing the guard-gaps regression todo on hub/goal-finish-the-guard-gaps-eba0035c2a0b: what the code now does, the decisions behind it, and item 3 split out since it needs a schema regeneration the worker couldn't run.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "claim.add",
+      "id": "01a20746-fe41-73c4-be15-1ed8a2cca1f0",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "text": "A release that applied nothing and isn't its paths' fault (realising failed, a guard armed too late or without the controller, a guard still on the machine) is tried six times, 10 s apart and doubling (about five minutes), then recorded handled; its last report says it waits for a newer release.",
+      "why": "Retried every 10 s forever, each try armed and stopped a real guard and sent a report (an audit event); five minutes covers a push deploy's guard going or the controller coming back."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20746-fe41-73c4-be15-1ed9e8e50910",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "text": "A guarded unit already on its path reads unchanged only when no guard is on the machine (guard::no_leftover); otherwise it is not applied and the release retried, and the path stays marked failed.",
+      "why": "An agent that crashed mid-guard left the new generation active and its guard armed; reading it unchanged reported the release healthy while the guard was about to restore the previous generation."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20746-fe41-73c4-be15-1edaed5effc0",
+      "node": "01a10afe-f5e3-7798-a5ba-39e9c51309a5",
+      "text": "warn_carried_failures never fails its caller: it runs after the release exists, and a store error reading the release or recording a warning comes back as one more warning line, which every caller (pipeline, dashboard rollback, jacquard controller release) logs or shows.",
+      "why": "Returned with ?, it made the dashboard's rollback action report an error for a release it had already created."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20746-fe41-73c4-be15-1edbe83377d3",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "text": "The agent's retry backs off and gives up after six tries, in memory",
+      "why": "Retries (crates/jacquard-agent/src/lib.rs): 10, 20, 40, 80, 160 s between six tries, capped at 5 min per wait; after the sixth the release is recorded in state.last_release and the report's log says it waits for a newer release. The count is in memory: a restarted agent starts again, which is at most six more tries. The paths aren't marked failed (none is at fault), so a newer release naming the same path tries it again."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20746-fe41-73c4-be15-1edc0d27bebe",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "text": "A crashed agent's guard keeps a unit from reading unchanged, via the same leftover check as guarded_activate",
+      "why": "guard::no_leftover now owns the LeftoverGuard refusal; guarded_activate and the agent's unless_guarded both call it. Only a guarded unit settled as unchanged is checked (a skip or an unguarded unit stands), costing one systemctl list-units per such unit per release."
+    },
+    {
+      "op": "journal.add",
+      "id": "01a20746-fe42-752a-b983-32bef7e65db4",
+      "kind": "obstacle",
+      "node": "01a10afe-f5e3-7798-a5ba-39f442f0e416",
+      "title": "Not-applied units can't be reported as such without a schema change, and weft is refused in a hub worker's shell",
+      "body": "Item 3 of todo 01a2069c: a not-applied unit is reported UnitOutcome::Failed, which warn_carried_failures counts. UnitOutcome is the weft contract (schema/jacquard.weft, generated into crates/jacquard-api/src/gen and web/src/gen with a schema fingerprint), so an honest fix adds a `not_applied = \"not-applied\"` variant and regenerates with `weft gen`, which the hub worker's shell refused. Reusing skipped or unchanged would misreport; hand-editing the generated code is ruled out (DO NOT EDIT, and the fingerprint). An old controller can't decode the new variant, so the controller has to be upgraded before its agents (or decode unknown outcomes leniently).",
+      "supersedes": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a20746-fe42-752a-b983-32bf5ce22fdd",
+      "title": "Report a not-applied unit as not-applied, not failed: add the variant to schema/jacquard.weft and regenerate with weft gen",
+      "body": "From todo 01a2069c item 3. Add `not_applied = \"not-applied\"` to UnitOutcome in schema/jacquard.weft (doc: not attempted, or attempted without activating, and not the path's fault; retried), run `weft gen` (Rust and TS targets), report it from crates/jacquard-agent/src/lib.rs (Step::Retry in apply, and Outcome::NotActivated in outcome_result), keep it out of warn_carried_failures (release.rs) and count it unhealthy in release_healthy and the dashboard (dashboard.rs ~132), and show it in the web dashboard. Upgrade the controller before agents: an old controller can't decode the new outcome. Tests: the agent reports not-applied for a NotActivated outcome and a leftover refusal; warn_carried_failures ignores it.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10afe-f5e3-7798-a5ba-39f442f0e416",
+        "tend/node/01a10afe-f5e3-7798-a5ba-39e9c51309a5"
+      ],
+      "waits_on": [],
+      "milestone": "01a10afe-f5e3-7798-a5ba-399a29ad7025"
+    },
+    {
+      "op": "todo.status",
+      "id": "01a2069c-1211-769c-9da0-37fe11c00584",
+      "status": "done",
+      "reason": "Items 1 and 4 by 5be7af1 and 66bdefe (checked: the_minimum_window_leaves_too_late_its_margin pins the production margin, a_late_launchd_first_guard_too_close_to_remove_is_said_left_to_fire); 2 by 79a1845; 5 by 4685744; 6 by 4e82df9. Item 3 moves to its own todo (needs weft gen)."
+    }
+  ],
+  "at": 1795418424336,
+  "from_draft": "01a2073f-38a3-73df-9dc7-06a08f727fd3",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "e6424ba0-e8ad-454a-a992-606637af4d0a",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-goal-finish-the-guard-gaps-eba0035c2a0b",
+    "branch": "hub/goal-finish-the-guard-gaps-eba0035c2a0b",
+    "commit": "4e82df9",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "5c050b26-c5c1-44b7-aacc-d24aeb29a88a",
+    "worker": "eba0035c2a0b"
+  }
+}

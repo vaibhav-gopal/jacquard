@@ -1,0 +1,10 @@
+{
+  "id": "01a2078e-cb0e-7150-90ef-dfab097ecf88",
+  "proposal": "01a2078a-d1b0-7666-9975-235c2bf77203",
+  "event": {
+    "kind": "withdrawn",
+    "reason": "The user granted hub-worker `trusted` on Jacquard for this round: the retirements are re-applied directly, area by area, in the commits that remove their code; the obstacle is re-recorded with how it was resolved.",
+    "by": "agent:hub-worker",
+    "at": 1795423128334
+  }
+}

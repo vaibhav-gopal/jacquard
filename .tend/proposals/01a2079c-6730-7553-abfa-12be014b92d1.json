@@ -1,0 +1,111 @@
+{
+  "id": "01a2079c-6730-7553-abfa-12be014b92d1",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "The root of the design after the remodel (the user's decision of 2026-11-23): the intent and the root claims that described the deployment system are replaced or retired so they describe the manifest core.",
+  "why": "it builds on 1 change(s) still waiting, so it waits with them",
+  "ops": [
+    {
+      "op": "node.intent",
+      "id": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "An app manifest for Nix: the app's own flake says how it runs (jacquardApps.<name>, plain data), Clan says where, and Jacquard turns one into the other: the manifest's schema and validation (`jacquard check`), local runs (`jacquard dev`), the systemd renderer, port allocation, and (phase 2) a Clan service built from a manifest."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6355-7156-a92f-7fb9b70ff62d",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Every fact has exactly one owner: the app's project owns how it's built (packages) and how it runs (its manifest); the operator, through Clan, owns machines, placement, secrets' values, networking and deploys; Jacquard owns the manifest's schema and validation, rendering a manifest for a target, and port allocation. Nobody reaches into another owner's internals; the manifest is versioned and validated.",
+      "why": "The user's decision of 2026-11-23: Clan already does machines, placement (its inventory), deploys, secrets and networking, so Jacquard keeps only the manifest Clan lacks, and reinventing the rest would keep others from adopting the work.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a19ee7a694"
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a2aff58847",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "No machine source, deployments repo or releases are left (the user's decision of 2026-11-23): Clan deploys."
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a34eb68aa4",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "Units, generations and rollback were the activators'; Clan deploys whole machine configurations."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6355-7156-a92f-7fbaf25962fc",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Out of scope: machines, placement, deploys, rollbacks, secrets storage and networking (Clan's); containers, compose files and prebuilt images; managing databases (apps set up their own); scheduling or bin-packing (placement is declared); being a CI system for projects.",
+      "why": "The user's decision of 2026-11-23 to build on Clan, and to drop Postgres needs and the container runtimes.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a5a01908ea"
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a678e47eee",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "Jacquard deploys nothing now; what Clan deploys is Clan's rule."
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a706d3e445",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "Activation and rollback were removed with the activators and the controller; Clan deploys."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6356-7551-a03e-b3d2bb2a8bc3",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Processes are spawned with argv arrays, never through shell strings, each with a timeout.",
+      "why": "The actions, locks and cancellation it also spoke of were the controller's; the argv rule still holds for `check` and `dev` (jacquard-nix's process runner).",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39a85b01d669"
+    },
+    {
+      "op": "claim.retire",
+      "id": "01a10afe-f5e3-7798-a5ba-39a91620e478",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "reason": "The agent was removed."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6356-7551-a03e-b3d3a1cc25f3",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Small footprint: a Nix library and one small binary (check, dev); Jacquard's flake takes only nixpkgs and crane, and an app project needs nothing of Jacquard's to publish a manifest.",
+      "why": "SQLite and the deployments repo went with the controller and placement (the user's decision of 2026-11-23); Cargo.lock went from 78 packages to 37.",
+      "replaces": "01a10afe-f5e3-7798-a5ba-39ab086ea3bb"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6356-7551-a03e-b3d437778699",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "Apps run as systemd services on the NixOS machines Clan manages; `jacquard dev` runs them on any Linux or macOS machine with Nix. A manifest's platforms say which operating systems the app is built for.",
+      "why": "launchd, standalone-Nix destinations and the agent were removed (the user's decision of 2026-11-23); the Clan service renders systemd units into a machine's NixOS configuration.",
+      "replaces": "01a10b00-0434-755e-8770-2830d20a7f02"
+    },
+    {
+      "op": "claim.add",
+      "id": "01a2079c-6356-7551-a03e-b3d50c30ab9d",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "text": "MSRV 1.89 (let-chains)",
+      "why": "rusqlite, which set it, went with the controller; let-chains still need 1.88+, and 1.89 is what the workspace declares.",
+      "replaces": "01a1f5c0-455a-7292-9a2a-1d807efdf7d9"
+    }
+  ],
+  "at": 1795424020271,
+  "after": [
+    "01a20788-adb5-7589-9ad3-c4a8591cc1c5"
+  ],
+  "from_draft": "01a20784-14f1-7457-81a1-887aa5ee5df8",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "6e1c4b86-e932-4bb5-829f-fe12bf53b438",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-remodel-to-manifest-core-e3f9ae79c178",
+    "branch": "hub/remodel-to-manifest-core-e3f9ae79c178",
+    "commit": "e30b125",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "5c050b26-c5c1-44b7-aacc-d24aeb29a88a",
+    "worker": "e3f9ae79c178"
+  }
+}

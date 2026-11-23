@@ -1,0 +1,34 @@
+{
+  "id": "01a20789-ee18-7325-b3bb-c0dd1f15c90f",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "Record as it happens: why the remodel's commits aren't landing per area yet.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "journal.add",
+      "id": "01a20789-ea93-75bd-a74c-9281a4965761",
+      "kind": "obstacle",
+      "node": "01a10ae1-7b02-7645-b65b-43389184204b",
+      "title": "The remodel's removal commits wait on the user's accepts: the hook refuses commits with broken code links",
+      "body": "Hub worker, 2026-11-23, branch hub/remodel-to-manifest-core-e3f9ae79c178. The first removal (controller, agent) was refused by the commit hook's `tend check`: 10 code links of nodes the removal retires point at deleted files, and the retirements are proposals (01a20788-eed1) until the user accepts them, at the worker's `propose` trust. The same holds for every removal after it. The worker can't set each area aside either: writing outside the worktree, git plumbing (write-tree, hash-object) and the stash are not allowed to it. So the areas accumulate in the worktree, and they commit in area order once their proposals are accepted and `tend hub sync` brings the batches in. A check that counted the committing session's own pending retirements, or a `hub`-trust grant for the round, would remove the wait.",
+      "supersedes": null
+    }
+  ],
+  "at": 1795422809623,
+  "from_draft": "01a20784-14f1-7457-81a1-887aa5ee5df8",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.330",
+    "session": "6e1c4b86-e932-4bb5-829f-fe12bf53b438",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-remodel-to-manifest-core-e3f9ae79c178",
+    "branch": "hub/remodel-to-manifest-core-e3f9ae79c178",
+    "commit": "dedc992",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "5c050b26-c5c1-44b7-aacc-d24aeb29a88a",
+    "worker": "e3f9ae79c178"
+  }
+}

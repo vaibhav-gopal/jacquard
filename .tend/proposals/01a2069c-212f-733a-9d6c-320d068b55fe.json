@@ -1,0 +1,35 @@
+{
+  "id": "01a2069c-212f-733a-9d6c-320d068b55fe",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "A fresh review of the guard-gaps branch (hub/goal-close-the-gaps-a-08a47764d182, held unmerged) found a regression and these gaps.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a2069c-1211-769c-9da0-37fe11c00584",
+      "title": "Guard-gaps branch: a minimum window that never activates, an unbounded agent retry, not-applied reported as failed",
+      "body": "From the review of ca9b406..9d96f92 (held unmerged): (1) REGRESSION: check_window (guard.rs:149-160) allows window >= settle + CONFIRM_MARGIN (20 s) while too_late (~1056) stops the guard when left < settle + LATE_MARGIN (also 20 s); left = window - the arm's time (never zero), so at 20 s every first guard is stopped (21-22 s over ssh usually): push prints NOT ACTIVATED each time and the agent retries every 10 s forever (lib.rs:206-207, 464-469), arming and stopping a real guard and sending a report (audit event, store.rs:385) each round. Make the bounds agree (slack for the arm in check_window, or too_late only when the arm took longer than check_window allows); a test pinning the production constants against each other (LATE_MARGIN is zero in unit tests, which hid it). (2) The agent's Retry (LeftoverGuard, NotActivated → Step::Retry, lib.rs:458-469) has no backoff or cap: add both, then report and wait for a newer release. (3) A not-applied unit is reported UnitOutcome::Failed (lib.rs:618-621, 269-271), so warn_carried_failures and the pipeline's 'already failing' check count it: report it as not applied. (4) too_late on a launchd guard with ≤10 s left: disarm_launchd returns Running without removing (651-652), so 'it fired before it could be stopped' is wrong: say it was left to fire. (5) dashboard.rs:~354: warn_carried_failures(...)? after rollback_release created the release turns a warning-write failure into a user error: log it. (6) After an agent crash mid-guard, settled() (lib.rs:316) returns Unchanged before the leftover check runs (not introduced here). Untested: a failed late stop; the production margin against check_window.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1795407225134,
+  "from_draft": "01a201cc-32c0-7236-b280-523115387a29",
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "claude-code 2.1.330",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "0096608",
+    "tend": "tend 0.1.0",
+    "via": "hub"
+  }
+}
