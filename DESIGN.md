@@ -944,9 +944,18 @@ As built (M1):
   fired before it could be stopped is left to finish. The fresh guard fires
   no earlier than a full window after the first's deadline, so where both
   stay armed (the target lost right after the fresh arm, a stop that fails)
-  their rollbacks are a window apart, the second restoring the same
-  generation again. Arming is idempotent: a retry after a lost answer finds
-  its own timer or label and counts it armed. Every guard that may still be
+  their rollbacks start at least a window apart, the second restoring the
+  same generation again (only the starts are a window apart: a rollback
+  longer than a window would still overlap the second). Arming is
+  idempotent, the first guard's as the fresh one's: an arm whose answer was
+  lost is retried until the guard's deadline, and a retry that finds its own
+  timer or label counts it armed; a guard whose arm never got an answer is
+  reported left (it may be armed), with nothing activated. Before a guarded
+  unit is activated, push mode looks on the target for a guard of that kind
+  still there from an earlier deploy (a `jacquard-guard-*` timer or service
+  that is active, or launchd label) and refuses, naming it: it would
+  restore an older generation when it fires, undoing this deploy, and push
+  mode can't know its deadline. Every guard that may still be
   on the target when the deploy ends (never stopped, a stop that failed,
   fired and still running) gets a `left` line saying what it will do; one
   that fired is never said to stay armed. A guard that is gone while the
@@ -955,8 +964,10 @@ As built (M1):
   its activation succeeded, and the output says so. home-manager's guard on
   Linux, a `systemd --user` timer, would stop with the user's manager when
   the last session ends, so it is armed only where lingering is on
-  (`loginctl show-user <uid> -p Linger`); elsewhere the deploy is refused
-  with how to turn it on (root's to do, in the machine's configuration).
+  (`loginctl show-user <uid> -p Linger`); elsewhere, and where `loginctl`
+  is missing or logind has no record of the user, the deploy is refused
+  with what was found and how to turn it on (root's to do, in the machine's
+  configuration).
   With `rollback = never` nothing is rolled back, and the output says the
   profile may still point at the new generation.
 - The switch runs in a transient unit (like `nixos-rebuild`), so it

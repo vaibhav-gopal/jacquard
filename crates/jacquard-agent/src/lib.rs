@@ -31,10 +31,10 @@ pub mod commands;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use jacquard_activate::guard::{
-    GuardKind, GuardOptions, Guarded, HEALTH_SETTLE, Outcome, check_window, guarded_activate,
+    self, GuardKind, GuardOptions, Guarded, HEALTH_SETTLE, Outcome, check_window, guarded_activate,
     wait_until_gone,
 };
 use jacquard_activate::{
@@ -231,13 +231,6 @@ fn send_report(client: &Client, report: &Report) {
     }
 }
 
-fn guard_name() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    format!("jacquard-guard-{ms}")
-}
-
 fn tail(s: &str, n: usize) -> &str {
     let start = s.len().saturating_sub(n);
     let start = (start..s.len())
@@ -400,7 +393,7 @@ fn apply_unit(
 
     let result = if let Some(kind) = guard {
         let opts = GuardOptions {
-            name: guard_name(),
+            name: guard::new_name(),
             kind,
             window,
             retry: Duration::from_secs(2),

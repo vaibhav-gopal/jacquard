@@ -11,7 +11,9 @@
 //!    units (profile + restart); `app` units, then their health probes,
 //!    rolling back on failure. A guard window too short to confirm
 //!    anything is refused before building, a short one warned about
-//!    ([`guard::check_window`]).
+//!    ([`guard::check_window`]); a guard an earlier deploy left on the
+//!    target refuses the guarded unit before it is armed
+//!    ([`guard::leftover`]).
 //! 5. Print a summary. Exit 0 only if every unit is active.
 //!
 //! `--unit app:<name> --rollback` reactivates an app's previous generation.
@@ -20,12 +22,12 @@
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use jacquard_activate::guard::{self, Guard, GuardKind, GuardOptions, HEALTH_SETTLE, Outcome};
 use jacquard_activate::{
-    ActivateError, Activator, AgentUnit, App, Darwin, Health, HomeManager, NIX_ENVS, Nixos, Ssh,
-    StorePath, activator_for,
+    ActivateError, Activator, AgentUnit, App, Darwin, Executor, Health, HomeManager, NIX_ENVS,
+    Nixos, Ssh, StorePath, activator_for,
 };
 use jacquard_nix::{Deployments, MachineSource, Nix};
 use jacquard_plan::{Machine, Platform, Policy, RollbackPolicy, Runtime, Unit, UnitSpec};
@@ -324,13 +326,6 @@ fn jobs(args: &DeployArgs, machine: &Machine) -> Result<Vec<Job>> {
     Ok(jobs)
 }
 
-fn guard_name() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    format!("jacquard-guard-{ms}")
-}
-
 fn guard_kind(job: &Job) -> Option<GuardKind> {
     GuardKind::for_unit(&job.unit, job.darwin)
 }
@@ -376,8 +371,9 @@ fn deploy(
         return Ok((ok, lines));
     };
 
+    refuse_leftover(&ssh, kind)?;
     let opts = GuardOptions {
-        name: guard_name(),
+        name: guard::new_name(),
         kind,
         window,
         retry: Duration::from_secs(2),
@@ -394,6 +390,39 @@ fn deploy(
     let guarded = guard::guarded_activate(activator.as_ref(), &ssh, &job.unit, &path, &opts)?;
     let ok = summarize(&guarded, &mut lines);
     Ok((ok, lines))
+}
+
+/// Refuse to arm a guard of `kind` while one from an earlier deploy (an
+/// interrupted push, another operator's, the agent's) is still on the
+/// target: it restores an older generation when it fires, which would undo
+/// this deploy, and push mode can't know its deadline to wait it out.
+fn refuse_leftover(exec: &dyn Executor, kind: GuardKind) -> Result<()> {
+    let found = guard::leftover(exec, kind)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let (list, stop) = match kind {
+        GuardKind::Launchd => (
+            "launchctl list | grep jacquard-guard-",
+            "launchctl remove <label>, only while it still sleeps",
+        ),
+        GuardKind::SystemdUser => (
+            "systemctl --user list-units 'jacquard-guard-*'",
+            "systemctl --user stop <name>.timer",
+        ),
+        GuardKind::Systemd => (
+            "systemctl list-units 'jacquard-guard-*'",
+            "systemctl stop <name>.timer",
+        ),
+    };
+    Err(format!(
+        "refused: a guard from an earlier deploy is still on {} ({}); it restores an older \
+         generation when it fires, which would undo this deploy. Wait until it is gone (`{list}`), \
+         or stop it if the deploy that left it is known good (`{stop}`), then deploy again",
+        exec.target(),
+        found.join(", ")
+    )
+    .into())
 }
 
 /// After an unhealthy activation: back to `previous` unless the policy
@@ -665,6 +694,8 @@ fn dry_run(nix: &Nix, job: &Job, window: Duration) -> Result<String> {
     let rollback_nix_env = Guard::rollback_nix_envs(&job.unit, &current)
         .into_iter()
         .next();
+    // A guard of an earlier deploy still there refuses the deploy.
+    remote(&mut s, &guard::leftover_command(kind))?;
     remote(
         &mut s,
         &Guard::arm_command(
@@ -782,6 +813,13 @@ mod tests {
         assert!(lines[1].contains("build --no-link --print-out-paths"));
         assert!(lines[1].contains("/nix/store/s.drv^out"));
         assert!(lines[2].contains("copy --to ssh-ng://root@box --no-check-sigs $out"));
+        // A guard left by an earlier deploy is looked for first.
+        assert!(
+            lines[3].contains("systemctl list-units --all --plain --no-legend --full"),
+            "{}",
+            lines[3]
+        );
+        let lines = [&lines[..3], &lines[4..]].concat();
         assert!(
             lines[3].contains("systemd-run --unit=jacquard-guard-N"),
             "{}",
@@ -858,29 +896,84 @@ mod tests {
         assert!(LEFT_IN_PLACE.contains("may still point at the new generation"));
     }
 
+    /// A target that answers every command with exit 0 and `stdout`,
+    /// recording the commands.
+    #[derive(Debug, Default)]
+    struct Answers {
+        stdout: &'static str,
+        ran: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl jacquard_activate::Executor for Answers {
+        fn run(
+            &self,
+            argv: &[String],
+            _: Duration,
+        ) -> std::result::Result<jacquard_activate::ExecOutput, jacquard_activate::ExecError>
+        {
+            self.ran.borrow_mut().push(argv.join(" "));
+            Ok(jacquard_activate::ExecOutput {
+                code: Some(0),
+                stdout: self.stdout.into(),
+                ..Default::default()
+            })
+        }
+        fn target(&self) -> String {
+            "box".into()
+        }
+    }
+
+    #[test]
+    fn a_guard_left_by_an_earlier_deploy_refuses_the_deploy() {
+        let left = Answers {
+            stdout: "jacquard-guard-17.timer loaded active waiting Jacquard connectivity guard: \
+                     roll back to /nix/store/old\n",
+            ..Default::default()
+        };
+        let err = refuse_leftover(&left, GuardKind::Systemd)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("refused: a guard from an earlier deploy is still on box")
+                && err.contains("(jacquard-guard-17.timer)")
+                && err.contains("would undo this deploy")
+                && err.contains("systemctl stop <name>.timer"),
+            "{err}"
+        );
+        assert_eq!(
+            left.ran.borrow()[..],
+            ["systemctl list-units --all --plain --no-legend --full jacquard-guard-*"]
+        );
+        // A home-manager guard is looked for in the user's manager.
+        let err = refuse_leftover(&left, GuardKind::SystemdUser)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("systemctl --user stop"), "{err}");
+        // None there, or only a failed one left loaded: the deploy goes on.
+        let none = Answers {
+            stdout: "● jacquard-guard-3.service loaded failed failed Jacquard connectivity guard\n",
+            ..Default::default()
+        };
+        assert!(refuse_leftover(&none, GuardKind::Systemd).is_ok());
+        // launchd: a label `launchctl list` prints.
+        let mac = Answers {
+            stdout: "PID\tStatus\tLabel\n-\t0\tjacquard-guard-9\n",
+            ..Default::default()
+        };
+        let err = refuse_leftover(&mac, GuardKind::Launchd)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("(jacquard-guard-9)") && err.contains("only while it still sleeps"),
+            "{err}"
+        );
+    }
+
     /// A guard armed on a target that answers every command.
     fn armed(name: &str) -> Guard {
-        #[derive(Debug)]
-        struct Yes;
-        impl jacquard_activate::Executor for Yes {
-            fn run(
-                &self,
-                _: &[String],
-                _: Duration,
-            ) -> std::result::Result<jacquard_activate::ExecOutput, jacquard_activate::ExecError>
-            {
-                Ok(jacquard_activate::ExecOutput {
-                    code: Some(0),
-                    ..Default::default()
-                })
-            }
-            fn target(&self) -> String {
-                "box".into()
-            }
-        }
         let unit: Unit = serde_json::from_str(r#"{"id":"system","kind":"nixos"}"#).unwrap();
         Guard::arm(
-            &Yes,
+            &Answers::default(),
             GuardKind::Systemd,
             &unit,
             name,
