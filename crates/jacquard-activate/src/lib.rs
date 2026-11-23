@@ -131,18 +131,23 @@ pub enum ActivateError {
         looked: String,
     },
     /// A home-manager guard (a `systemd --user` timer) would stop with the
-    /// user's last session: lingering is off ([`guard::check_linger`]).
+    /// user's last session: lingering isn't on, or logind can't say it is
+    /// ([`guard::check_linger`]).
     #[error(
-        "lingering is off for uid {uid} on {target}: home-manager's guard is a systemd --user timer, \
-         which stops with the user's manager when their last session ends, so a dropped connection \
-         would take it along and nothing would roll back; turn lingering on once (as root: \
-         `loginctl enable-linger <user>`, or `users.users.<user>.linger = true` on NixOS) and deploy again"
+        "lingering isn't on for uid {uid} on {target} ({found}): home-manager's guard is a systemd \
+         --user timer, which stops with the user's manager when their last session ends, so a \
+         dropped connection would take it along and nothing would roll back; turn lingering on \
+         once (as root: `loginctl enable-linger <user>`, or `users.users.<user>.linger = true` on \
+         NixOS) and deploy again"
     )]
     NoLinger {
         /// The target.
         target: String,
         /// The user's uid there.
         uid: String,
+        /// What logind said: `Linger=no`, no record of the user, or no
+        /// `loginctl` at all.
+        found: String,
     },
 }
 

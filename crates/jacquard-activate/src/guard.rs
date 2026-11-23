@@ -80,6 +80,18 @@ use crate::{ActivateError, ActivationReport, Activator, Health, NIX_ENVS, StoreP
 /// Timeout for the small guard commands themselves.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What every guard's name starts with (push mode's and the agent's
+/// alike), so a guard left on a target can be found ([`leftover`]).
+pub const NAME_PREFIX: &str = "jacquard-guard-";
+
+/// A guard name, unique per deploy: [`NAME_PREFIX`] and the time in ms.
+pub fn new_name() -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    format!("{NAME_PREFIX}{ms}")
+}
+
 /// A sensible [`GuardOptions::settle`].
 pub const HEALTH_SETTLE: Duration = Duration::from_secs(5);
 
@@ -382,7 +394,8 @@ impl Guard {
     /// Arm it, idempotently: an arm command that fails while a guard of
     /// this name is on the target (an earlier attempt of ours whose answer
     /// was lost) counts as armed. One that can't reach the target leaves it
-    /// maybe armed. The deadline stays the first attempt's, a lower bound.
+    /// maybe armed; one that fails with nothing of its name there leaves it
+    /// unarmed. The deadline stays the first attempt's, a lower bound.
     fn arm_on(
         &mut self,
         exec: &dyn Executor,
@@ -405,7 +418,7 @@ impl Guard {
     }
 
     fn try_arm(
-        &self,
+        &mut self,
         exec: &dyn Executor,
         unit: &Unit,
         to: &StorePath,
@@ -428,6 +441,9 @@ impl Guard {
         if out.success() || self.exists(exec)? {
             return Ok(());
         }
+        // Nothing of its name is there, whatever an earlier attempt did.
+        self.status = Status::Unarmed;
+        self.note = None;
         Err(failed(exec, &cmd, out))
     }
 
@@ -471,17 +487,24 @@ impl Guard {
             .deadline()
             .saturating_duration_since(Instant::now())
             .as_secs();
+        // Past its deadline a guard that hasn't been seen to fire may fire
+        // at any moment (or already has): no countdown to give.
+        let when = if until == 0 {
+            "at any moment (its window has ended)".to_owned()
+        } else {
+            format!("when its window ends (in {until}s or more)")
+        };
         match (self.fired(), &self.note) {
             (true, _) => format!(
                 "the guard {} fired and restores {previous} (its rollback may still run)",
                 self.name
             ),
             (false, None) => format!(
-                "the guard {} stays armed and restores {previous} when its window ends (in {until}s or more)",
+                "the guard {} stays armed and restores {previous} {when}",
                 self.name
             ),
             (false, Some(why)) => format!(
-                "the guard {} may still be armed ({why}); if so it restores {previous} when its window ends (in {until}s or more)",
+                "the guard {} may still be armed ({why}); if so it restores {previous} {when}",
                 self.name
             ),
         }
@@ -634,7 +657,9 @@ impl Guard {
 /// the user's manager, and every timer in it, stops once the user's last
 /// session ends (about 10 s after the ssh session that armed it drops)
 /// unless lingering is on for the user. Jacquard doesn't turn it on:
-/// that's the machine's configuration, and needs root.
+/// that's the machine's configuration, and needs root. A `loginctl` that
+/// isn't there, or has no record of the user, can't say lingering is on:
+/// refused the same way, with the same fix, saying what it found.
 pub fn check_linger(exec: &dyn Executor) -> Result<(), ActivateError> {
     let id = argv(&["id", "-u"]);
     let out = exec.run(&id, COMMAND_TIMEOUT)?;
@@ -650,16 +675,79 @@ pub fn check_linger(exec: &dyn Executor) -> Result<(), ActivateError> {
         "--value",
     ]);
     let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
+    let found = match (out.code, out.stdout.trim()) {
+        (Some(0), "yes") => return Ok(()),
+        (Some(0), "") => "logind gave no Linger value".to_owned(),
+        (Some(0), other) => format!("Linger={other}"),
+        (Some(127), _) => "no loginctl on the target, so no logind to ask".to_owned(),
+        _ => {
+            let why = out.stderr.trim();
+            format!(
+                "logind has no record of the user{}",
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {why}")
+                }
+            )
+        }
+    };
+    Err(ActivateError::NoLinger {
+        target: exec.target(),
+        uid,
+        found,
+    })
+}
+
+/// The argv [`leftover`] runs to list the guards of `kind`.
+pub fn leftover_command(kind: GuardKind) -> Vec<String> {
+    match kind {
+        GuardKind::Launchd => argv(&["launchctl", "list"]),
+        _ => systemctl(
+            kind,
+            &[
+                "list-units",
+                "--all",
+                "--plain",
+                "--no-legend",
+                "--full",
+                &format!("{NAME_PREFIX}*"),
+            ],
+        ),
+    }
+}
+
+/// The guards of `kind` on `exec`'s machine, by unit (systemd) or label
+/// (launchd): a timer or service named [`NAME_PREFIX`]`*` that is active
+/// (waiting, or its rollback running), or such a launchd job. A guard of
+/// an earlier deploy still there restores an older generation when it
+/// fires, so whoever deploys a new one looks first. A failed guard service
+/// left loaded (systemd keeps a failed transient unit) isn't one: it
+/// restores nothing more.
+pub fn leftover(exec: &dyn Executor, kind: GuardKind) -> Result<Vec<String>, ActivateError> {
+    let cmd = leftover_command(kind);
+    let out = exec.run(&cmd, COMMAND_TIMEOUT)?;
     if !out.success() {
         return Err(failed(exec, &cmd, out));
     }
-    match out.stdout.trim() {
-        "yes" => Ok(()),
-        _ => Err(ActivateError::NoLinger {
-            target: exec.target(),
-            uid,
-        }),
-    }
+    let found = out.stdout.lines().filter_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if kind == GuardKind::Launchd {
+            // `launchctl list`: PID, last status, label.
+            let label = *words.get(2)?;
+            return label.starts_with(NAME_PREFIX).then(|| label.to_owned());
+        }
+        // UNIT LOAD ACTIVE SUB DESCRIPTION, a failed unit marked with a
+        // leading bullet (even with --plain).
+        let at = words.iter().position(|w| w.starts_with(NAME_PREFIX))?;
+        let active = *words.get(at + 2)?;
+        matches!(
+            active,
+            "active" | "activating" | "deactivating" | "reloading" | "refreshing"
+        )
+        .then(|| words[at].to_owned())
+    });
+    Ok(found.collect())
 }
 
 /// Settings for [`guarded_activate`].
@@ -825,8 +913,31 @@ pub fn guarded_activate(
     if opts.kind == GuardKind::SystemdUser {
         check_linger(exec)?;
     }
-    let first = Guard::arm(exec, opts.kind, unit, &opts.name, &previous, opts.window)?;
+    // Armed as the fresh guard is: a lost answer is retried until the
+    // deadline, and a guard that may be there is reported, never dropped.
+    let mut first = Guard::unarmed(opts.kind, &opts.name, opts.window);
+    let armed = retrying(first.deadline(), opts.retry, || {
+        first.arm_on(exec, unit, &previous)
+    });
     let mut guards = vec![first];
+    let error = match armed {
+        Ok(Ok(())) => None,
+        Ok(Err(detail)) => Some(format!(
+            "the target dropped while the guard was being armed, before anything was activated: \
+             {detail}"
+        )),
+        Err(e) if guards[0].left() => Some(format!(
+            "arming the guard failed after an earlier attempt's answer was lost, before anything \
+             was activated: {e}"
+        )),
+        Err(e) => return Err(e),
+    };
+    if let Some(error) = error {
+        return Ok(Guarded {
+            outcome: Outcome::Interrupted { previous, error },
+            left: guards,
+        });
+    }
     let outcome = match guarded(
         activator,
         exec,
@@ -1154,12 +1265,16 @@ fn by_guard(
 }
 
 /// Wait (up to [`ROLLBACK_WAIT`]) for a guard that fired to finish its
-/// rollback. It stays [`Guard::fired`] if it doesn't.
+/// rollback. It stays [`Guard::fired`] if it doesn't. One already seen
+/// finished (a disarm that found it so) isn't waited on.
 fn wait_for_guard(
     exec: &dyn Executor,
     guard: &mut Guard,
     retry: Duration,
 ) -> Result<(), ActivateError> {
+    if guard.status == Status::Finished {
+        return Ok(());
+    }
     guard.status = Status::Fired;
     let until = Instant::now() + ROLLBACK_WAIT;
     while Instant::now() < until {
@@ -2468,6 +2583,248 @@ mod tests {
         assert_eq!(names(&g.left), ["jacquard-guard-1"]);
     }
 
+    /// A NixOS target whose first guard's arm answers with `arm` (the
+    /// attempt, from 1), whose `jacquard-guard-1.timer` reads `timer`, and
+    /// that otherwise switches to NEW and runs healthy.
+    fn first_arm(
+        arm: impl Fn(u32) -> Result<crate::ExecOutput, ExecError> + 'static,
+        timer: &'static str,
+    ) -> (Fake, Rc<Cell<u32>>) {
+        let tries = Rc::new(Cell::new(0));
+        let t = Rc::clone(&tries);
+        let cur = Cell::new(OLD);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{}\n", cur.get())),
+            "systemd-run" if argv[1] == "--unit=jacquard-guard-1" => {
+                t.set(t.get() + 1);
+                arm(t.get())
+            }
+            "systemd-run" if argv.iter().any(|a| a.starts_with(NEW)) => {
+                cur.set(NEW);
+                ok("")
+            }
+            "systemctl" if argv[1] == "is-active" && argv[2] == "jacquard-guard-1.timer" => {
+                state(timer)
+            }
+            "systemctl" if argv[1] == "is-active" => inactive(),
+            "systemctl" if argv[1] == "is-system-running" => state("running"),
+            _ => ok(""),
+        });
+        (fake, tries)
+    }
+
+    #[test]
+    fn a_first_arm_whose_answer_was_lost_is_retried_and_counts_as_armed() {
+        // The first guard's arm reaches the target but its answer is lost;
+        // the retry finds the timer there and the deploy goes on.
+        let (fake, tries) = first_arm(
+            |n| {
+                if n == 1 {
+                    unreachable()
+                } else {
+                    exit(
+                        1,
+                        "Failed to start transient timer unit: Unit jacquard-guard-1.timer already exists.",
+                    )
+                }
+            },
+            "active",
+        );
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::Activated { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        assert_eq!(tries.get(), 2);
+    }
+
+    #[test]
+    fn a_first_arm_lost_until_its_deadline_is_reported_left_and_nothing_activated() {
+        // Every arm's answer is lost: the guard may be there, so it is
+        // reported (Interrupted, in `left`), and nothing is activated.
+        let (fake, tries) = first_arm(|_| unreachable(), "inactive");
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let g = guarded_activate(&a, &fake, &system(), &new(), &opts(1)).unwrap();
+        assert!(
+            matches!(&g.outcome, Outcome::Interrupted { previous, error }
+                if previous.as_str() == OLD && error.contains("before anything was activated")),
+            "{:?}",
+            g.outcome
+        );
+        assert_eq!(names(&g.left), ["jacquard-guard-1"]);
+        assert!(
+            g.left[0]
+                .note()
+                .unwrap()
+                .contains("dropped while it was being armed")
+        );
+        assert!(tries.get() > 1);
+        let lines = fake.lines();
+        assert!(!lines.iter().any(|l| l.contains(NEW)), "{lines:#?}");
+
+        // A lost answer, then an arm that fails with no timer of its name
+        // there: nothing is on the target, so it is a plain error.
+        let (fake, _) = first_arm(
+            |n| {
+                if n == 1 {
+                    unreachable()
+                } else {
+                    exit(1, "Failed to start transient timer unit: Access denied")
+                }
+            },
+            "inactive",
+        );
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let err = guarded_activate(&a, &fake, &system(), &new(), &opts(60)).unwrap_err();
+        assert!(err.to_string().contains("Access denied"), "{err}");
+        assert!(!fake.lines().iter().any(|l| l.contains(NEW)));
+    }
+
+    #[test]
+    fn a_launchd_arm_whose_answer_was_lost_counts_as_armed() {
+        // `launchctl submit`'s answer is lost; the retry fails (the label
+        // is taken) and `launchctl list` finds the job: armed.
+        let submits = Rc::new(Cell::new(0));
+        let s = Rc::clone(&submits);
+        let cur = Cell::new(D0);
+        let fake = Fake::new(move |argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{}\n", cur.get())),
+            "launchctl" if argv[1] == "submit" => {
+                s.set(s.get() + 1);
+                if s.get() == 1 {
+                    unreachable()
+                } else {
+                    exit(1, "")
+                }
+            }
+            a if a == format!("{D1}/activate") => {
+                cur.set(D1);
+                ok("")
+            }
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        let d1 = StorePath::new(D1).unwrap();
+        let g = guarded_activate(&a, &fake, &darwin(), &d1, &launchd_opts(60)).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::Activated { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty(), "{:?}", g.left);
+        assert_eq!(submits.get(), 2);
+        let lines = fake.lines();
+        let listed = lines
+            .iter()
+            .position(|l| l == "launchctl list jacquard-guard-1")
+            .unwrap();
+        let activated = lines
+            .iter()
+            .position(|l| *l == format!("{D1}/activate"))
+            .unwrap();
+        assert!(listed < activated, "{lines:#?}");
+        assert_eq!(lines.last().unwrap(), "launchctl remove jacquard-guard-1");
+
+        // The label isn't there either: not armed, a plain error.
+        let fake = Fake::new(|argv| match argv[0].as_str() {
+            "readlink" => ok(&format!("{D0}\n")),
+            "launchctl" if argv[1] == "submit" => exit(1, "submit failed"),
+            "launchctl" if argv[1] == "list" => exit(113, "Could not find service"),
+            _ => ok(""),
+        });
+        let a = crate::Darwin::new(&fake, Duration::from_secs(1));
+        assert!(guarded_activate(&a, &fake, &darwin(), &d1, &launchd_opts(60)).is_err());
+        assert!(!fake.lines().iter().any(|l| *l == format!("{D1}/activate")));
+    }
+
+    #[test]
+    fn leftover_guards_are_found_by_name_and_state() {
+        // A waiting timer and a running rollback count; a failed service
+        // left loaded and other units don't.
+        let fake = Fake::new(|_| {
+            ok(
+                "jacquard-guard-1.timer loaded active waiting Jacquard connectivity guard: roll back to /nix/store/a\n\
+                ● jacquard-guard-2.service loaded failed failed Jacquard connectivity guard: roll back to /nix/store/b\n\
+                jacquard-guard-3.service loaded activating start Jacquard connectivity guard: roll back to /nix/store/c\n\
+                jacquard-guard-4.service loaded inactive dead Jacquard connectivity guard\n",
+            )
+        });
+        assert_eq!(
+            leftover(&fake, GuardKind::Systemd).unwrap(),
+            ["jacquard-guard-1.timer", "jacquard-guard-3.service"]
+        );
+        assert_eq!(
+            fake.lines(),
+            ["systemctl list-units --all --plain --no-legend --full jacquard-guard-*"]
+        );
+        let fake = Fake::new(|_| ok(""));
+        assert!(leftover(&fake, GuardKind::SystemdUser).unwrap().is_empty());
+        assert!(fake.lines()[0].starts_with("systemctl --user list-units"));
+        // launchd: the labels `launchctl list` prints.
+        let fake = Fake::new(|_| {
+            ok("PID\tStatus\tLabel\n-\t0\tcom.apple.foo\n412\t0\tjacquard-guard-9\n")
+        });
+        assert_eq!(
+            leftover(&fake, GuardKind::Launchd).unwrap(),
+            ["jacquard-guard-9"]
+        );
+        // An answer it can't read is an error, never "none".
+        let fake = Fake::new(|_| exit(1, "Failed to connect to bus"));
+        assert!(leftover(&fake, GuardKind::Systemd).is_err());
+    }
+
+    #[test]
+    fn a_guard_past_its_deadline_gives_no_countdown() {
+        let fake = Fake::new(|_| ok(""));
+        let old = StorePath::new(OLD).unwrap();
+        let g = Guard::arm(
+            &fake,
+            GuardKind::Systemd,
+            &system(),
+            "g",
+            &old,
+            Duration::ZERO,
+        )
+        .unwrap();
+        let line = g.left_line(&old);
+        assert!(
+            line.ends_with("at any moment (its window has ended)") && !line.contains("0s"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_guard_a_disarm_found_finished_isnt_waited_on() {
+        // The stop finds no timer (fired and finished): by_guard reads what
+        // is active at once, without polling the guard again.
+        let fake = failing_switch(|argv| {
+            (argv[0] == "systemctl" && argv[1] == "stop")
+                .then(|| exit(5, "Unit jacquard-guard-1.timer not loaded."))
+        });
+        let a = Nixos::new(&fake, Duration::from_secs(1));
+        let mut never = opts(60);
+        never.rollback_on_failure = false;
+        let g = guarded_activate(&a, &fake, &system(), &new(), &never).unwrap();
+        assert!(
+            matches!(g.outcome, Outcome::RolledBackByGuard { .. }),
+            "{:?}",
+            g.outcome
+        );
+        assert!(g.left.is_empty());
+        let lines = fake.lines();
+        let stop = lines
+            .iter()
+            .position(|l| l == "systemctl stop jacquard-guard-1.timer")
+            .unwrap();
+        assert!(
+            !lines[stop..].iter().any(|l| l.contains("is-active")),
+            "{lines:#?}"
+        );
+    }
+
     #[test]
     fn a_fresh_guard_that_cant_be_stopped_after_the_first_fired_is_reported() {
         let fake = failing_switch(|argv| {
@@ -2672,10 +3029,31 @@ mod tests {
 
     #[test]
     fn home_manager_is_refused_where_lingering_is_off() {
-        for linger in ["no\n", ""] {
+        // Lingering off, no value, no loginctl at all, no logind record of
+        // the user: each is the same refusal with the same fix, saying what
+        // it found, never a bare failed command.
+        type Answer = fn() -> Result<crate::ExecOutput, ExecError>;
+        let cases: [(Answer, &str); 4] = [
+            (|| ok("no\n"), "Linger=no"),
+            (|| ok(""), "no Linger value"),
+            (
+                || exit(127, "sh: loginctl: command not found"),
+                "no loginctl on the target",
+            ),
+            (
+                || {
+                    exit(
+                        1,
+                        "Failed to get user: User ID 1000 is not logged in or lingering",
+                    )
+                },
+                "logind has no record of the user: Failed to get user",
+            ),
+        ];
+        for (answer, said) in cases {
             let fake = Fake::new(move |argv| match argv[0].as_str() {
                 "id" => ok("1000\n"),
-                "loginctl" => ok(linger),
+                "loginctl" => answer(),
                 "printenv" => ok("/home/vg\n"),
                 "readlink" => ok(&format!("{H0}\n")),
                 _ => ok(""),
@@ -2685,7 +3063,8 @@ mod tests {
                 guarded_activate(&a, &fake, &hm(), &StorePath::new(H1).unwrap(), &hm_opts(60))
                     .unwrap_err();
             assert!(
-                matches!(&err, ActivateError::NoLinger { uid, .. } if uid == "1000"),
+                matches!(&err, ActivateError::NoLinger { uid, found, .. }
+                    if uid == "1000" && found.contains(said)),
                 "{err:?}"
             );
             assert!(err.to_string().contains("loginctl enable-linger"), "{err}");

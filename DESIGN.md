@@ -847,7 +847,7 @@ As built (M2):
 - **Releases** carry every machine's desired units (store paths), so
   `GET /api/v1/desired/<m>?since=N` answers with only the newest release
   (200) or 204 after the wait. That is offline convergence. Unchanged units
-  are no-ops on the agent (already active).
+  are no-ops on the agent (already active, and not verified again).
 - The poller compares the locked ref from `nix flake metadata`. On a change
   it evaluates the layered plan, builds the units whose drvPath changed, and
   records the release. A machine that fails eval or build keeps its previous
@@ -855,6 +855,20 @@ As built (M2):
   `jacquard controller release --store-path m=/nix/store/…` records a
   manual release of prebuilt closures (bootstrap, recovery, the VM test). It
   needs local access to the state directory.
+- **What a release carries forward**: a release keeps every unit it doesn't
+  name. A manual release replaces only the units it lists; the pipeline
+  rebuilds only the units whose drvPath changed and keeps the previous
+  release's path for the rest (`machine_desired`). That includes a path a
+  machine failed on (one its guard rolled back, one that failed, or one it
+  skipped for having failed before): the agent skips a failed path, so that
+  machine reports every later release unhealthy, and wave gating (§13.5)
+  holds on it, until a release brings a newer path for the unit or a
+  `jacquard rollback --release R --machine M` puts it back on a release it
+  ran healthy. `jacquard controller release` and the pipeline say so: for
+  each unit a release keeps on a path its machine last reported
+  `rolled-back`, `failed` or `skipped`, they print a warning pointing at
+  `jacquard rollback` and audit it (a `release` event, outcome `warning`);
+  the release itself is unchanged.
 - HTTP is sync and small: `tiny_http` (a thread per request) on the
   controller, `ureq` (no TLS, since the tailnet encrypts) on the agent.
   State is SQLite (`rusqlite`, bundled). The audit log is append-only,
@@ -944,9 +958,18 @@ As built (M1):
   fired before it could be stopped is left to finish. The fresh guard fires
   no earlier than a full window after the first's deadline, so where both
   stay armed (the target lost right after the fresh arm, a stop that fails)
-  their rollbacks are a window apart, the second restoring the same
-  generation again. Arming is idempotent: a retry after a lost answer finds
-  its own timer or label and counts it armed. Every guard that may still be
+  their rollbacks start at least a window apart, the second restoring the
+  same generation again (only the starts are a window apart: a rollback
+  longer than a window would still overlap the second). Arming is
+  idempotent, the first guard's as the fresh one's: an arm whose answer was
+  lost is retried until the guard's deadline, and a retry that finds its own
+  timer or label counts it armed; a guard whose arm never got an answer is
+  reported left (it may be armed), with nothing activated. Before a guarded
+  unit is activated, push mode looks on the target for a guard of that kind
+  still there from an earlier deploy (a `jacquard-guard-*` timer or service
+  that is active, or launchd label) and refuses, naming it: it would
+  restore an older generation when it fires, undoing this deploy, and push
+  mode can't know its deadline. Every guard that may still be
   on the target when the deploy ends (never stopped, a stop that failed,
   fired and still running) gets a `left` line saying what it will do; one
   that fired is never said to stay armed. A guard that is gone while the
@@ -955,8 +978,10 @@ As built (M1):
   its activation succeeded, and the output says so. home-manager's guard on
   Linux, a `systemd --user` timer, would stop with the user's manager when
   the last session ends, so it is armed only where lingering is on
-  (`loginctl show-user <uid> -p Linger`); elsewhere the deploy is refused
-  with how to turn it on (root's to do, in the machine's configuration).
+  (`loginctl show-user <uid> -p Linger`); elsewhere, and where `loginctl`
+  is missing or logind has no record of the user, the deploy is refused
+  with what was found and how to turn it on (root's to do, in the machine's
+  configuration).
   With `rollback = never` nothing is rolled back, and the output says the
   profile may still point at the new generation.
 - The switch runs in a transient unit (like `nixos-rebuild`), so it

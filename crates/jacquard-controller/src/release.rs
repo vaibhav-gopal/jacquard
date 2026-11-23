@@ -10,7 +10,7 @@
 
 use indexmap::IndexMap;
 use jacquard_activate::StorePath;
-use jacquard_api::{DesiredUnit, MachineDesired};
+use jacquard_api::{DesiredUnit, MachineDesired, UnitOutcome};
 use jacquard_nix::SourceEval;
 use jacquard_plan::{Machine, Plan, Policy, Runtime, Sources, Unit, UnitSpec, diff};
 
@@ -201,7 +201,8 @@ fn manual_unit(id: &str) -> Result<Unit, Error> {
 /// A manual release of prebuilt closures (`(machine, unit, path)`), for
 /// bootstrap, recovery and tests: no evaluation, and it is released at
 /// once. Each named unit replaces (or joins) that machine's desired units;
-/// everything else is carried forward. The paths must already be in the
+/// everything else is carried forward, a path a machine failed on included
+/// ([`warn_carried_failures`] says so). The paths must already be in the
 /// controller's store (the cache serves it).
 pub fn manual_release(
     store: &mut Store,
@@ -229,6 +230,51 @@ pub fn manual_release(
         entry.units.sort_by_key(|d| rank(&d.unit));
     }
     store.create_release("manual", "cli", None, &plan, &machines, Gate::Immediate)
+}
+
+/// What release `id` keeps on a path its machine last reported rolled back,
+/// failed or skipped, one line each, each also recorded as a `release`
+/// event (outcome `warning`) by `actor`. A release, manual or the
+/// pipeline's, carries forward every unit it doesn't name (or doesn't
+/// rebuild), failed paths included; the agent skips a path that failed
+/// before, so that machine reads unhealthy on every release until a newer
+/// path or a `jacquard rollback` arrives (DESIGN.md §13.7). This only says
+/// so: what the release holds doesn't change.
+pub fn warn_carried_failures(store: &Store, id: i64, actor: &str) -> Result<Vec<String>, Error> {
+    let Some(release) = store.release(id)? else {
+        return Ok(Vec::new());
+    };
+    let reports = store.reports()?;
+    let mut lines = Vec::new();
+    for (machine, desired) in &release.machines {
+        let Some((_, report)) = reports.get(machine) else {
+            continue;
+        };
+        for unit in &desired.units {
+            let Some(failed) = report.units.iter().find(|u| {
+                u.id == unit.unit.id
+                    && u.path == unit.path
+                    && matches!(
+                        u.outcome,
+                        UnitOutcome::RolledBack | UnitOutcome::Failed | UnitOutcome::Skipped
+                    )
+            }) else {
+                continue;
+            };
+            let outcome = failed.outcome.as_wire();
+            lines.push(format!(
+                "release {id} keeps {machine}'s {} on {}, which {machine} last reported {outcome} \
+                 (release {}); its agent skips a path that failed, so {machine} reads unhealthy \
+                 until a newer path arrives or `jacquard rollback --release <a release it ran \
+                 healthy> --machine {machine}`",
+                unit.unit.id, unit.path, report.release
+            ));
+        }
+    }
+    for line in &lines {
+        store.event("release", actor, &id.to_string(), "warning", line)?;
+    }
+    Ok(lines)
 }
 
 /// Rollback of a release (DESIGN.md §14), `jacquard rollback --release R
@@ -484,6 +530,72 @@ mod tests {
         assert!(parse_manual("a").is_err());
         assert!(parse_manual(":x=/nix/store/a").is_err());
         assert_eq!(e("a:agent=/nix/store/j").1, "agent");
+    }
+
+    #[test]
+    fn a_release_that_keeps_a_failed_path_warns() {
+        use jacquard_api::{Report, UnitReport};
+        let mut s = Store::open(&temp_db("carried-failure")).unwrap();
+        let e = |x: &str| parse_manual(x).unwrap();
+        let r1 = manual_release(&mut s, &[e("a=/nix/store/a1"), e("b=/nix/store/b1")]).unwrap();
+        // a's guard rolled its system back; b took its system.
+        let report = |machine: &str, path: &str, outcome| Report {
+            machine: machine.into(),
+            release: r1,
+            healthy: outcome == UnitOutcome::Activated,
+            generation: None,
+            units: vec![UnitReport {
+                id: "system".into(),
+                path: path.into(),
+                outcome,
+                detail: String::new(),
+            }],
+            log: String::new(),
+        };
+        s.record_report(&report("a", "/nix/store/a1", UnitOutcome::RolledBack))
+            .unwrap();
+        s.record_report(&report("b", "/nix/store/b1", UnitOutcome::Activated))
+            .unwrap();
+        // An app-only release carries a's system forward: one warning, for
+        // a, pointing at a rollback; what the release holds is unchanged.
+        let r2 = manual_release(&mut s, &[e("a:app:hello=/nix/store/h1")]).unwrap();
+        let lines = warn_carried_failures(&s, r2, "cli").unwrap();
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(
+            lines[0].starts_with(&format!(
+                "release {r2} keeps a's system on /nix/store/a1, which a last reported rolled-back (release {r1})"
+            )) && lines[0].contains("jacquard rollback --release")
+                && lines[0].contains("--machine a`"),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(
+            s.latest().unwrap().unwrap().machines["a"].units[0].path,
+            "/nix/store/a1"
+        );
+        assert!(
+            s.status()
+                .unwrap()
+                .events
+                .iter()
+                .any(|ev| ev.kind == "release"
+                    && ev.outcome == "warning"
+                    && ev.target == r2.to_string()
+                    && ev.actor == "cli")
+        );
+        // Failed and skipped count too; a newer path clears it.
+        for outcome in [UnitOutcome::Failed, UnitOutcome::Skipped] {
+            s.record_report(&report("a", "/nix/store/a1", outcome))
+                .unwrap();
+            let r = manual_release(&mut s, &[e("b=/nix/store/b2")]).unwrap();
+            let lines = warn_carried_failures(&s, r, "cli").unwrap();
+            assert!(
+                lines.len() == 1 && lines[0].contains(outcome.as_wire()),
+                "{lines:#?}"
+            );
+        }
+        let r = manual_release(&mut s, &[e("a=/nix/store/a2")]).unwrap();
+        assert!(warn_carried_failures(&s, r, "cli").unwrap().is_empty());
     }
 
     #[test]
