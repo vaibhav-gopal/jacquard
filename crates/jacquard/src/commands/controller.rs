@@ -172,6 +172,9 @@ fn manual(args: &ReleaseArgs) -> Result<ExitCode> {
     let mut store = Store::open(&args.state_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
     let id = release::manual_release(&mut store, &entries).map_err(|e| e.to_string())?;
     println!("release {id}");
+    for line in release::warn_carried_failures(&store, id, "cli").map_err(|e| e.to_string())? {
+        println!("  warning  {line}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

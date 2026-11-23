@@ -292,7 +292,8 @@ pub fn apply(
 }
 
 /// Whether the machine is at `units`' release and healthy: every unit is
-/// either already there or was activated and verified. A unit skipped
+/// unchanged (already on its path, and not verified again: it was when it
+/// was activated) or was activated and verified. A unit skipped
 /// because its path failed before counts against it, even though what runs
 /// is healthy: the machine isn't at the release, and a wave must not start
 /// on the strength of a machine that refused the release's system.

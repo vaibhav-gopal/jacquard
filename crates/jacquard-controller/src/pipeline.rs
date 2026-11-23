@@ -333,6 +333,9 @@ impl Pipeline {
             store.set_seen("deployments", h)?;
         }
         log(&format!("release {id} (poll)"));
+        for line in release::warn_carried_failures(store, id, "controller")? {
+            log(&format!("warning: {line}"));
+        }
         Ok(Some(id))
     }
 
@@ -631,6 +634,9 @@ impl Pipeline {
         plan.sources.deployments = Some(source.clone());
         let id =
             store.create_release(trigger, actor, machines.as_deref(), &plan, &desired, gate)?;
+        for line in release::warn_carried_failures(store, id, actor)? {
+            log(&format!("warning: {line}"));
+        }
         store.set_seen("deployments", &head)?;
         let short_sha = |s: &str| s.chars().take(8).collect::<String>();
         store.event(
