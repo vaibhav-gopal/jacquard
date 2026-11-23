@@ -20,21 +20,17 @@
         pkgs:
         let
           craneLib = crane.mkLib pkgs;
-          # Cargo sources plus what the crates embed (*.nix via include_str!,
-          # the dashboard: web/dist is checked in, so no JavaScript tooling
-          # here) and their test fixtures.
+          # Cargo sources plus what the crates embed (*.nix via include_str!).
           src = pkgs.lib.cleanSourceWith {
             src = ./.;
             filter =
               path: type:
               craneLib.filterCargoSources path type
-              || builtins.match ".*/crates/.*\\.nix" path != null
-              || builtins.match ".*/crates/.*/tests/fixtures(/.*)?" path != null
-              || builtins.match ".*/web(/dist(/app\\.js)?|/index\\.html|/style\\.css)?" path != null;
+              || builtins.match ".*/crates/.*\\.nix" path != null;
           };
           # The flake as seen by `builtins.getFlake`: the binary evaluates
-          # Jacquard's Nix library from here. It includes the Rust sources
-          # because `nixosModules.layer` installs this same Jacquard package.
+          # Jacquard's Nix library from here. `packages` reads Cargo's
+          # sources, so they are in it too.
           libFlake = pkgs.lib.fileset.toSource {
             root = ./.;
             fileset = pkgs.lib.fileset.unions [
@@ -44,9 +40,6 @@
               ./Cargo.toml
               ./Cargo.lock
               ./crates
-              ./web/index.html
-              ./web/style.css
-              ./web/dist
             ];
           };
           commonArgs = {

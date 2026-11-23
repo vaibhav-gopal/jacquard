@@ -26,7 +26,3 @@ nix-check:
 
 # Lint and test, the Rust checks the git hooks run (there is no CI: rule ci.closed)
 ci: lint test
-
-# Dashboard: typecheck, test and rebuild web/dist (needs bun)
-web:
-    cd web && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build

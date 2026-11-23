@@ -1,0 +1,2 @@
+{"batch":"01a20792-5031-7262-ac48-2f11863e277c","after":"01a20791-e8ce-7139-a57a-e0dc20307b3c","author":"agent:hub-worker","at":1795423359024,"message":"The remodel's fourth removal (the user's decision of 2026-11-23): web/, the TypeScript dashboard, its generated client, its embedding in the flake's sources and the `just web` recipe. (from a hub worker)"}
+{"op":"node.retire","id":"01a10afe-f5e3-7798-a5ba-3a0507e714bc","reason":"web/ removed: the dashboard showed the controller's fleet, releases and approvals, and the controller is gone."}
