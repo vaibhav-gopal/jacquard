@@ -1,0 +1,35 @@
+{
+  "id": "01a2065e-d540-725a-b15c-2687c1391672",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:claude-code",
+  "agent": "01a0f61b-3e85-75a4-852f-0db7d9173b98",
+  "rationale": "A fresh review of the guard handover (merged a5a61ee; push-, pull- and app-deploy pass) found these follow-ups.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "todo.add",
+      "id": "01a2065e-cee5-75b9-aca8-6928e32333e4",
+      "title": "Guard after the handover: retry the first arm, duplicate claims, a leftover guard before a deploy",
+      "body": "From the review of 2fef549 (merged a5a61ee): (1) The first guard's arm (guard.rs:828, `Guard::arm(...)?`) is tried once: a lost ssh answer after systemd-run ran marks it maybe-armed (arm_on, :398-401) and returns a bare Err, so deploy.rs:394 prints an error that doesn't mention the guard, which fires a window later and can undo a quick redeploy. Arm it through `retrying` as the -undo guard is (:1086), or return it in Guarded.left/Interrupted; fix DESIGN's idempotence sentence and claim 01a20645-…5343a5f7cd54 ('Err only before a guard is armed'). (2) Proposal 01a20645 duplicates claims of 01a20639 on node 01a10afe…e49 (…66ea2a8ef13f / …53442f09c050: the -undo guard a window after; …66eb61a88c17 / …534565f14c41: linger): retire one of each pair. (3) Claim …53442f09c050 says the rollbacks 'never overlap': only their starts are a window apart; a rollback longer than a window overlaps (DESIGN says it right). (4) Claim …53460d2f11b0 (agent waits for every guard) omits the bound (deadline + FIRE_GRACE + ROLLBACK_WAIT, guard.rs:1185-1204). (5) loginctl missing or no logind record gives a generic 'command failed', not NoLinger with the fix (guard.rs:652-655); only 'no' and empty output are tested. (6) Push mode doesn't check for a leftover jacquard-guard-* timer on the target before a new deploy (a left guard can undo it): check and refuse or wait. (7) Minor: a guard left after Unreachable past its deadline is said to stay armed '(in 0s or more)'; wait_for_guard resets status to Fired (:1163) even when disarm saw Finished. Missing tests: a lost answer on the first arm, the launchd idempotent-arm path, loginctl failure/absence. The darwin launchd domain probe stays a todo for the user on vgmacbook.",
+      "by": "agent",
+      "refs": [
+        "tend/node/01a10ae1-7b02-7645-b65b-43389184204b"
+      ],
+      "waits_on": [],
+      "milestone": null
+    }
+  ],
+  "at": 1795403207999,
+  "from_draft": "01a201cc-32c0-7236-b280-523115387a29",
+  "origin": {
+    "model": "claude-opus-5-5",
+    "harness": "claude-code 2.1.330",
+    "session": "570c37e7-b979-4c08-b6a5-5d540d8bcfa1",
+    "machine": "VGHYDRA",
+    "repo": "C:/vg-workspace/projects/jacquard",
+    "branch": "main",
+    "commit": "228a1b5",
+    "tend": "tend 0.1.0",
+    "via": "hub"
+  }
+}
