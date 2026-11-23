@@ -3,7 +3,6 @@
 //! tend: Jacquard / CLI
 
 pub(crate) mod check;
-pub(crate) mod deploy;
 pub(crate) mod dev;
 pub(crate) mod place;
 pub(crate) mod plan;

@@ -24,9 +24,6 @@ struct Cli {
 enum Command {
     /// Evaluate the deploy plan (no builds) and print it.
     Plan(commands::plan::PlanArgs),
-    /// Deploy one machine: build, copy over SSH, activate with the
-    /// connectivity guard.
-    Deploy(commands::deploy::DeployArgs),
     /// Validate app manifests and/or a deployments repo; `--fix-lock`
     /// assigns ports in `jacquard.lock`.
     Check(commands::check::CheckArgs),
@@ -41,7 +38,6 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Plan(args) => commands::plan::run(args),
-        Command::Deploy(args) => commands::deploy::run(args),
         Command::Check(args) => commands::check::run(args),
         Command::Dev(args) => commands::dev::run(args),
         Command::Place(args) => commands::place::run(args),
@@ -81,43 +77,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_deploy() {
-        let cli = Cli::try_parse_from([
-            "jacquard",
-            "deploy",
-            "vgnixmini",
-            "--push",
-            "--machines",
-            "github:a/b",
-            "--target",
-            "root@vgnixmini",
-            "--dry-run",
-        ])
-        .unwrap();
-        let Command::Deploy(args) = cli.command else {
-            panic!("expected deploy");
-        };
-        assert_eq!(args.machine, "vgnixmini");
-        assert!(args.push && args.dry_run);
-        assert_eq!(args.target.as_deref(), Some("root@vgnixmini"));
-        // A prebuilt closure replaces the machine source.
-        assert!(
-            Cli::try_parse_from([
-                "jacquard",
-                "deploy",
-                "m",
-                "--push",
-                "--machines",
-                "x",
-                "--store-path",
-                "/nix/store/a"
-            ])
-            .is_err()
-        );
-        assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push"]).is_err());
-    }
-
-    #[test]
     fn parses_app_commands() {
         let cli = Cli::try_parse_from(["jacquard", "check", "examples/deployments", "--fix-lock"])
             .unwrap();
@@ -132,47 +91,5 @@ mod tests {
         };
         assert_eq!(args.with, ["a=http://x"]);
         assert!(Cli::try_parse_from(["jacquard", "place", "hello", "vgnixmini"]).is_ok());
-        // App deploys: a prebuilt app closure, or a rollback.
-        for ok in [
-            &[
-                "deploy",
-                "m",
-                "--push",
-                "--unit",
-                "app:hello",
-                "--store-path",
-                "/nix/store/a",
-            ][..],
-            &["deploy", "m", "--push", "--unit", "app:hello", "--rollback"],
-            &[
-                "deploy",
-                "m",
-                "--push",
-                "--machines",
-                "x",
-                "--deployments",
-                "y",
-            ],
-        ] {
-            assert!(
-                Cli::try_parse_from(std::iter::once("jacquard").chain(ok.iter().copied())).is_ok(),
-                "{ok:?}"
-            );
-        }
-        assert!(Cli::try_parse_from(["jacquard", "deploy", "m", "--push", "--rollback"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "jacquard",
-                "deploy",
-                "m",
-                "--push",
-                "--unit",
-                "app:a",
-                "--rollback",
-                "--machines",
-                "x"
-            ])
-            .is_err()
-        );
     }
 }

@@ -84,17 +84,6 @@
       # default derivation (DESIGN.md §10.3, §11.1). Takes only nixpkgs' lib.
       lib = import ./nix/lib { inherit (nixpkgs) lib; };
 
-      # The Jacquard layer (agent + app host), composed onto machine-source
-      # NixOS configurations with extendModules (DESIGN.md §10.2).
-      nixosModules.layer =
-        { lib, pkgs, ... }:
-        {
-          imports = [ ./nix/modules/layer.nix ];
-          services.jacquard.package =
-            lib.mkDefault
-              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-        };
-
       packages = forAllSystems (pkgs: {
         default = (mkJacquard pkgs).jacquard;
       });
@@ -117,25 +106,12 @@
             jacquardLib = self.lib;
           };
         }
-        # NixOS VM test (needs KVM): push deploy + connectivity guard.
+        # NixOS VM test (needs KVM).
         // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-          push-deploy = import ./nix/tests/push-deploy.nix {
-            inherit pkgs;
-            inherit (j) jacquard;
-            layer = ./nix/modules/layer.nix;
-          };
           # `jacquard plan` on a dotfiles-layout machine source (path: subflakes).
           dotfiles-plan = import ./nix/tests/dotfiles-plan.nix {
             inherit pkgs nixpkgs;
             inherit (j) jacquard;
-          };
-          # The example app as an `app` unit: hardened, state, secret, health,
-          # ingress, rollback.
-          app-deploy = import ./nix/tests/app-deploy.nix {
-            inherit pkgs;
-            inherit (j) jacquard;
-            layer = ./nix/modules/layer.nix;
-            jacquardLib = self.lib;
           };
         }
       );

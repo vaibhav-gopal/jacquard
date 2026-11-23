@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 indexmap.workspace = true
-jacquard-activate.workspace = true
 jacquard-nix.workspace = true
 jacquard-plan.workspace = true
 serde.workspace = true

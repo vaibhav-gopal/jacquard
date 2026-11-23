@@ -146,23 +146,11 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "indexmap",
- "jacquard-activate",
  "jacquard-nix",
  "jacquard-plan",
  "serde",
  "serde_json",
  "toml_edit",
-]
-
-[[package]]
-name = "jacquard-activate"
-version = "0.1.0"
-dependencies = [
- "jacquard-nix",
- "jacquard-plan",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]

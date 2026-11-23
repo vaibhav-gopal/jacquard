@@ -16,7 +16,6 @@ jacquard-plan = { path = "crates/jacquard-plan" }
 jacquard-nix = { path = "crates/jacquard-nix" }
 jacquard-git = { path = "crates/jacquard-git" }
 jacquard-tailscale = { path = "crates/jacquard-tailscale" }
-jacquard-activate = { path = "crates/jacquard-activate" }
 jacquard-api = { path = "crates/jacquard-api" }
 
 # external
