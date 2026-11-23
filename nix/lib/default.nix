@@ -14,7 +14,7 @@ let
   };
 in
 {
-  # App manifests (DESIGN.md §5): schema v1, validation, placeholders.
+  # App manifests (DESIGN.md §3): schema v1, validation, placeholders.
   manifestSchema = manifest.schemaVersion;
   validateManifest = manifest.validate;
   inherit (manifest) checkApps;
@@ -31,7 +31,7 @@ in
   allocatePorts = ports.allocate;
   inherit (ports) appEndpoints;
 
-  # Renderers (DESIGN.md §10.3): systemd (the core of phase 2's Clan
+  # Renderers (DESIGN.md §4): systemd (the core of phase 2's Clan
   # service) and dev (`jacquard dev`).
   inherit renderers;
   devInfo = renderers.dev.info;

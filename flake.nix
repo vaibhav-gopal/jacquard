@@ -1,5 +1,5 @@
 {
-  description = "Jacquard: continuous deployment for Nix machines and apps over Tailscale";
+  description = "Jacquard: an app manifest for Nix, its validator and renderers, for deploying apps through Clan";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";

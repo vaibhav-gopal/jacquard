@@ -1,4 +1,4 @@
-//! One module per CLI command (DESIGN.md §18).
+//! One module per CLI command.
 //!
 //! tend: Jacquard / CLI
 

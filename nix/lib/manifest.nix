@@ -1,4 +1,4 @@
-# App manifest schema v1 (DESIGN.md §5.2) and placeholders (§5.3).
+# App manifest schema v1 (DESIGN.md §3.1) and placeholders (§3.2).
 #
 # A manifest is plain data. `validate name manifest` returns a list of
 # error strings ([] = valid); everything else assumes a valid manifest.

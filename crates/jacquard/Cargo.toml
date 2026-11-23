@@ -1,6 +1,6 @@
 [package]
 name = "jacquard"
-description = "Jacquard: continuous deployment for Nix machines and apps over Tailscale"
+description = "Jacquard: check an app's Nix manifest and run it locally"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

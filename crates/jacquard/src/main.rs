@@ -1,5 +1,5 @@
 //! The `jacquard` binary: checks an app's manifest and runs it locally
-//! (DESIGN.md §18).
+//! (DESIGN.md §3.3, §4.2).
 //!
 //! tend: Jacquard / CLI
 

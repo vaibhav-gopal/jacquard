@@ -1,4 +1,4 @@
-# The app manifest (DESIGN.md §5.2): plain data, no Jacquard library.
+# The app manifest (DESIGN.md §3): plain data, no Jacquard library.
 {
   schema = 1;
   description = "A tiny greeter: state, a secret, a health check and a route";

@@ -1,4 +1,4 @@
-# systemd renderer (DESIGN.md §8, §10.3): one app's manifest, placed on a
+# systemd renderer (DESIGN.md §4.1): one app's manifest, placed on a
 # machine, → its systemd units, plus meta (units to start, health probes,
 # routes):
 #   jacquard-app-<app>-<proc>.service   (+ .timer for `schedule`)

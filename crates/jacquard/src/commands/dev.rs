@@ -1,4 +1,4 @@
-//! `jacquard dev [app]`: run a project's manifest locally (DESIGN.md §5.5).
+//! `jacquard dev [app]`: run a project's manifest locally (DESIGN.md §4.2).
 //!
 //! The binary picks free loopback ports and the `./.jacquard` directories;
 //! `nix/lib`'s dev renderer resolves everything else (argv, env, routes).

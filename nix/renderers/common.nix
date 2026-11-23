@@ -1,4 +1,4 @@
-# Target-independent pieces shared by the renderers (DESIGN.md §10.3).
+# Target-independent pieces shared by the renderers (DESIGN.md §4).
 #
 # An *instance* is one placed app, prepared by the renderer's caller
 # (renderDev, or phase 2's Clan service):

@@ -1,4 +1,4 @@
-# dev renderer (DESIGN.md §5.5, §10.3): a manifest → the process list
+# dev renderer (DESIGN.md §4.2): a manifest → the process list
 # `jacquard dev` runs. The binary only picks free ports and directories
 # and spawns what this returns; all wiring is resolved here.
 #
