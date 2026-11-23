@@ -1,7 +1,0 @@
-{
-  "version": 1,
-  "ports": {
-    "box": { "api.server.http": 41000, "web.web.http": 41001 },
-    "mac": { "remote.web.http": 41000 }
-  }
-}

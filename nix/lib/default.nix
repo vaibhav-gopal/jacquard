@@ -1,12 +1,12 @@
-# Jacquard's Nix library. The single implementation of manifest validation,
-# placement, wiring and rendering (DESIGN.md §10.3). Takes only nixpkgs' lib;
-# renderers get a target's pkgs from the deployments flake's nixpkgs.
+# Jacquard's Nix library: the one implementation of the app manifest's
+# schema and validation, port allocation and the renderers. Takes only
+# nixpkgs' lib; a renderer gets a target's pkgs from its caller.
 #
 # tend: Jacquard / Nix library
 { lib }:
 let
-  machines = import ./machines.nix { inherit lib; };
   manifest = import ./manifest.nix { inherit lib; };
+  ports = import ./ports.nix { inherit lib manifest; };
   common = import ../renderers/common.nix { inherit lib manifest; };
   container = import ../renderers/container.nix { inherit lib common; };
   compose = import ../renderers/compose.nix {
@@ -40,17 +40,6 @@ let
   };
 in
 {
-  # Version of the plan schema this library emits (DESIGN.md §11).
-  planSchema = 2;
-
-  # Machine source → plan machines (DESIGN.md §11.1).
-  inherit (machines)
-    machinesFromFlake
-    machineNames
-    machineCapabilities
-    parseHomeName
-    ;
-
   # App manifests (DESIGN.md §5): schema v1, validation, placeholders.
   manifestSchema = manifest.schemaVersion;
   validateManifest = manifest.validate;
@@ -64,8 +53,9 @@ in
       ;
   };
 
-  # The deployments repo (DESIGN.md §6): `jacquard = mkDeployments { inherit inputs; root = ./.; }`.
-  mkDeployments = import ./deployments.nix { inherit lib manifest renderers; };
+  # Port allocation (pending Clan exports: nix/lib/ports.nix).
+  allocatePorts = ports.allocate;
+  inherit (ports) appEndpoints;
 
   # Renderers (DESIGN.md §10.3), exposed for tests and `jacquard dev`.
   inherit renderers;

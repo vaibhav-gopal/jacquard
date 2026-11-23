@@ -71,8 +71,8 @@
         };
     in
     {
-      # Pure Nix library: manifest schema, placement, renderers, machine-source
-      # default derivation (DESIGN.md §10.3, §11.1). Takes only nixpkgs' lib.
+      # Pure Nix library: the app manifest's schema and validation, port
+      # allocation and the renderers. Takes only nixpkgs' lib.
       lib = import ./nix/lib { inherit (nixpkgs) lib; };
 
       packages = forAllSystems (pkgs: {
@@ -86,24 +86,8 @@
         in
         {
           inherit (j) jacquard clippy fmt;
-          lib-tests = import ./nix/tests { inherit pkgs; jacquardLib = self.lib; };
-          # Apps: manifest schema, placeholders, port lock, wiring, golden renderers.
+          # Apps: manifest schema and placeholders, port allocation, renderers.
           lib-tests-apps = import ./nix/tests/apps.nix { inherit pkgs; jacquardLib = self.lib; };
-        }
-        # Real nixosSystem evaluations: slower, and NixOS needs a Linux host platform.
-        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          lib-tests-nixos = import ./nix/tests/nixos.nix {
-            inherit pkgs nixpkgs;
-            jacquardLib = self.lib;
-          };
-        }
-        # NixOS VM test (needs KVM).
-        // nixpkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-          # `jacquard plan` on a dotfiles-layout machine source (path: subflakes).
-          dotfiles-plan = import ./nix/tests/dotfiles-plan.nix {
-            inherit pkgs nixpkgs;
-            inherit (j) jacquard;
-          };
         }
       );
 

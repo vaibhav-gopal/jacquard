@@ -1,4 +1,5 @@
-//! The `jacquard` binary (DESIGN.md §18).
+//! The `jacquard` binary: checks an app's manifest and runs it locally
+//! (DESIGN.md §18).
 //!
 //! tend: Jacquard / CLI
 
@@ -12,7 +13,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-/// Continuous deployment for Nix machines and apps over Tailscale.
+/// Your app's flake says how it runs: check that manifest, and run it
+/// locally.
 #[derive(Debug, Parser)]
 #[command(name = "jacquard", version, about)]
 struct Cli {
@@ -22,10 +24,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Evaluate the deploy plan (no builds) and print it.
-    Plan(commands::plan::PlanArgs),
-    /// Validate app manifests and/or a deployments repo; `--fix-lock`
-    /// assigns ports in `jacquard.lock`.
+    /// Validate a project's app manifests (`jacquardApps`).
     Check(commands::check::CheckArgs),
     /// Run a project's app manifest locally.
     Dev(commands::dev::DevArgs),
@@ -34,7 +33,6 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Plan(args) => commands::plan::run(args),
         Command::Check(args) => commands::check::run(args),
         Command::Dev(args) => commands::dev::run(args),
     };
@@ -56,35 +54,20 @@ mod tests {
     }
 
     #[test]
-    fn parses_plan() {
-        let cli = Cli::try_parse_from([
-            "jacquard",
-            "plan",
-            "--machines",
-            "github:vaibhav-gopal/dotfiles?dir=nix",
-            "--json",
-        ])
-        .unwrap();
-        let Command::Plan(args) = cli.command else {
-            panic!("expected plan");
-        };
-        assert_eq!(args.machines, "github:vaibhav-gopal/dotfiles?dir=nix");
-        assert!(args.json);
-    }
-
-    #[test]
     fn parses_app_commands() {
-        let cli = Cli::try_parse_from(["jacquard", "check", "examples/deployments", "--fix-lock"])
-            .unwrap();
+        let cli = Cli::try_parse_from(["jacquard", "check", "examples/hello-app"]).unwrap();
         let Command::Check(args) = cli.command else {
             panic!("expected check");
         };
-        assert!(args.fix_lock);
+        assert_eq!(args.path, std::path::Path::new("examples/hello-app"));
         let cli =
             Cli::try_parse_from(["jacquard", "dev", "hello", "--with", "a=http://x"]).unwrap();
         let Command::Dev(args) = cli.command else {
             panic!("expected dev");
         };
         assert_eq!(args.with, ["a=http://x"]);
+        for gone in ["plan", "deploy", "place", "controller", "agent", "drift"] {
+            assert!(Cli::try_parse_from(["jacquard", gone]).is_err(), "{gone}");
+        }
     }
 }

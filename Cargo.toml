@@ -12,7 +12,6 @@ repository = "https://github.com/vaibhav-gopal/jacquard"
 
 [workspace.dependencies]
 # internal
-jacquard-plan = { path = "crates/jacquard-plan" }
 jacquard-nix = { path = "crates/jacquard-nix" }
 
 # external

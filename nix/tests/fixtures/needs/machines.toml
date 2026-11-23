@@ -1,6 +1,0 @@
-# The host key is the public NixOS test key, as in examples/deployments.
-# No capabilities: they are the machine source's (estate.<host>.capabilities).
-
-[machines.demo]
-system = "x86_64-linux"
-hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDPQXmEVMVLmeFRyafKMVWgPDkv8/uRBTwmcEDatZzMD snakeoil"

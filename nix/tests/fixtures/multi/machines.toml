@@ -1,5 +1,0 @@
-[machines.box]
-system = "x86_64-linux"
-
-[machines.mac]
-system = "aarch64-darwin"
