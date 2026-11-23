@@ -468,6 +468,17 @@ mod tests {
         );
         assert_eq!(latest.machines["b"].units[0].path, "/nix/store/b1");
         assert_eq!(latest.machines["a"].units[1].unit.kind(), "app");
+        // An app-only release keeps the last released system path, even one
+        // a machine's guard rolled back (the pull-deploy VM test names the
+        // running system beside the app for that reason).
+        manual_release(&mut s, &[e("a:app:hello=/nix/store/h2")]).unwrap();
+        let a = &s.latest().unwrap().unwrap().machines["a"].units;
+        assert_eq!(
+            a.iter()
+                .map(|d| (d.unit.id.as_str(), d.path.as_str()))
+                .collect::<Vec<_>>(),
+            [("system", "/nix/store/a2"), ("app:hello", "/nix/store/h2")]
+        );
         assert!(manual_release(&mut s, &[e("a=/etc/passwd")]).is_err());
         assert!(manual_release(&mut s, &[e("a:home=/nix/store/h")]).is_err());
         assert!(parse_manual("a").is_err());

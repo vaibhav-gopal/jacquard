@@ -220,7 +220,11 @@ pkgs.testers.runNixOSTest {
           agent.succeed("curl -sf http://controller:7840/api/v1/ping")
 
       with subtest("a release delivers an app unit next to the unchanged system"):
-          out = controller.succeed("jacquard controller release --store-path 'agent:app:hello=${hello}'")
+          # A manual release carries forward what it doesn't name: here the
+          # broken system the guard rolled back, which the agent would skip
+          # (a failed path isn't retried), leaving the machine short of the
+          # release and unhealthy. Name the running system to release it.
+          out = controller.succeed("jacquard controller release --store-path agent=${b.jacquardV2} --store-path 'agent:app:hello=${hello}'")
           rel = int(out.split()[-1])
           wait_report(rel, 300)
           assert machine_status() == f"[{rel},true]", machine_status()

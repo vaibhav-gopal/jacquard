@@ -279,9 +279,7 @@ pub fn apply(
             detail,
         });
     }
-    let healthy = units
-        .iter()
-        .all(|u| matches!(u.outcome, UnitOutcome::Unchanged | UnitOutcome::Activated));
+    let healthy = release_healthy(&units);
     let generation = std::fs::canonicalize("/run/current-system")
         .ok()
         .map(|p| p.display().to_string());
@@ -297,6 +295,32 @@ pub fn apply(
         switched,
         retry,
     }
+}
+
+/// Whether the machine is at `units`' release and healthy: every unit is
+/// either already there or was activated and verified. A unit skipped
+/// because its path failed before counts against it, even though what runs
+/// is healthy: the machine isn't at the release, and a wave must not start
+/// on the strength of a machine that refused the release's system.
+fn release_healthy(units: &[UnitReport]) -> bool {
+    units
+        .iter()
+        .all(|u| matches!(u.outcome, UnitOutcome::Unchanged | UnitOutcome::Activated))
+}
+
+/// What a unit needs before anything is realised: nothing if `current` is
+/// already `path` (even a path once marked failed, e.g. restored by hand),
+/// a skip if `path` failed before, else `None` (activate it).
+fn settled(current: Option<&StorePath>, path: &StorePath, failed: &[String]) -> Option<UnitResult> {
+    if current == Some(path) {
+        return Some(done(UnitOutcome::Unchanged, ""));
+    }
+    failed.iter().any(|p| p == path.as_str()).then(|| {
+        done(
+            UnitOutcome::Skipped,
+            "this path failed before; waiting for a newer release",
+        )
+    })
 }
 
 #[derive(Debug)]
@@ -341,14 +365,9 @@ fn apply_unit(
     } else {
         activator_for(unit, &Local, cfg.step_timeout).map_err(|e| err(&e))?
     };
-    if activator.current(unit).map_err(|e| err(&e))?.as_ref() == Some(&path) {
-        return Ok(done(UnitOutcome::Unchanged, ""));
-    }
-    if state.failed.iter().any(|p| p == path.as_str()) {
-        return Ok(done(
-            UnitOutcome::Skipped,
-            "this path failed before; waiting for a newer release",
-        ));
+    let current = activator.current(unit).map_err(|e| err(&e))?;
+    if let Some(r) = settled(current.as_ref(), &path, &state.failed) {
+        return Ok(r);
     }
     // System units switch behind the guard; home-manager units run as
     // their user and are guarded in push mode only.
@@ -712,6 +731,50 @@ mod tests {
             "{}",
             r.detail
         );
+    }
+
+    /// The pull-deploy VM test's third release: a manual release naming
+    /// only an app carries the earlier, guard-rolled-back system path
+    /// forward. The agent skips that path (it failed before) and the
+    /// release reads unhealthy, though the system that runs is healthy.
+    #[test]
+    fn a_carried_forward_failed_system_is_skipped_and_reads_unhealthy() {
+        let (old, broken) = (StorePath::new(OLD).unwrap(), StorePath::new(NEW).unwrap());
+        let failed = vec![NEW.to_owned()];
+        let r = settled(Some(&old), &broken, &failed).unwrap();
+        assert_eq!(r.outcome, UnitOutcome::Skipped);
+        assert_eq!(
+            r.detail,
+            "this path failed before; waiting for a newer release"
+        );
+        // Naming the running system instead: unchanged, whatever is marked.
+        let r = settled(Some(&old), &old, &failed).unwrap();
+        assert_eq!(r.outcome, UnitOutcome::Unchanged);
+        // Running the failed path itself (restored by hand): unchanged.
+        let r = settled(Some(&broken), &broken, &failed).unwrap();
+        assert_eq!(r.outcome, UnitOutcome::Unchanged);
+        // A path never tried: activated.
+        assert!(settled(Some(&old), &broken, &[]).is_none());
+        assert!(settled(None, &broken, &[]).is_none());
+
+        let unit = |id: &str, outcome| UnitReport {
+            id: id.into(),
+            path: String::new(),
+            outcome,
+            detail: String::new(),
+        };
+        let app = unit("app:hello", UnitOutcome::Activated);
+        assert!(!release_healthy(&[
+            unit("system", UnitOutcome::Skipped),
+            app.clone()
+        ]));
+        assert!(release_healthy(&[
+            unit("system", UnitOutcome::Unchanged),
+            app.clone()
+        ]));
+        for bad in [UnitOutcome::Failed, UnitOutcome::RolledBack] {
+            assert!(!release_healthy(&[unit("system", bad), app.clone()]));
+        }
     }
 
     #[test]
