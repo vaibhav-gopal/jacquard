@@ -27,9 +27,6 @@ enum Command {
     /// Validate app manifests and/or a deployments repo; `--fix-lock`
     /// assigns ports in `jacquard.lock`.
     Check(commands::check::CheckArgs),
-    /// Put an app on a machine (edits the deployments repo's
-    /// `placement.toml`, keeping comments).
-    Place(commands::place::PlaceArgs),
     /// Run a project's app manifest locally.
     Dev(commands::dev::DevArgs),
 }
@@ -40,7 +37,6 @@ fn main() -> ExitCode {
         Command::Plan(args) => commands::plan::run(args),
         Command::Check(args) => commands::check::run(args),
         Command::Dev(args) => commands::dev::run(args),
-        Command::Place(args) => commands::place::run(args),
     };
     result.unwrap_or_else(|e| {
         eprintln!("error: {e}");
@@ -90,6 +86,5 @@ mod tests {
             panic!("expected dev");
         };
         assert_eq!(args.with, ["a=http://x"]);
-        assert!(Cli::try_parse_from(["jacquard", "place", "hello", "vgnixmini"]).is_ok());
     }
 }

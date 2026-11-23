@@ -4,7 +4,6 @@
 
 pub(crate) mod check;
 pub(crate) mod dev;
-pub(crate) mod place;
 pub(crate) mod plan;
 
 /// Errors surface to `main`, which prints them and exits non-zero.
