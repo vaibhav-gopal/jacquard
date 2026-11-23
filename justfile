@@ -30,7 +30,3 @@ ci: lint test
 # Dashboard: typecheck, test and rebuild web/dist (needs bun)
 web:
     cd web && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
-
-# Regenerate the API types from schema/jacquard.weft (needs weft)
-gen:
-    cd schema && weft gen

@@ -154,16 +154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jacquard-api"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "jacquard-plan",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "jacquard-git"
 version = "0.1.0"
 dependencies = [
