@@ -121,7 +121,7 @@ generated from the manifest, so a name it doesn't declare is an error:
 ```nix
 settings = {
   routes.<route>.host = "app.example.org";       # unset: the route stays on loopback
-  ports."<process>.<endpoint>" = 41500;          # pin a port instead of allocating one
+  ports."<process>.<endpoint>" = 41500;          # pin a port (1024 or above) instead of allocating one
   needs.<need>.url = "https://other.example.org"; # unset: the app placed on this machine
   params.<param> = "value";                      # defaults to the manifest's
 };

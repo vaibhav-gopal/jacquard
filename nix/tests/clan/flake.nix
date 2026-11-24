@@ -112,21 +112,21 @@
           generators = {
             expr = lib.filter (lib.hasPrefix "jacquard-") (builtins.attrNames cfg.clan.core.vars.generators);
             expected = [
-              "jacquard-alfred-key"
-              "jacquard-alfred-owner"
-              "jacquard-hello-greeting"
+              "jacquard-alfred_key"
+              "jacquard-alfred_owner"
+              "jacquard-hello_greeting"
             ];
           };
           # The unit loads the secret from wherever Clan's vars put it.
           credential = {
-            expr = hasLine "LoadCredential=greeting:${cfg.clan.core.vars.generators.jacquard-hello-greeting.files.value.path}" (
+            expr = hasLine "LoadCredential=greeting:${cfg.clan.core.vars.generators.jacquard-hello_greeting.files.value.path}" (
               unit "jacquard-app-hello-web.service"
             );
             expected = true;
           };
           # Clan's vars restart the services when a secret changes.
           restart = {
-            expr = cfg.clan.core.vars.generators.jacquard-alfred-key.files.value.restartUnits;
+            expr = cfg.clan.core.vars.generators.jacquard-alfred_key.files.value.restartUnits;
             expected = [ "jacquard-app-alfred-server.service" ];
           };
           state = {

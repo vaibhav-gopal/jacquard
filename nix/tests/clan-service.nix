@@ -386,24 +386,92 @@ let
     clanSecretGenerator = {
       expr =
         let
-          g = box.clan.core.vars.generators.jacquard-hello-greeting;
+          g = box.clan.core.vars.generators.jacquard-hello_greeting;
         in
         {
           generators = builtins.attrNames box.clan.core.vars.generators;
           prompt = g.prompts.value.type;
           secret = g.files.value.secret;
           script = g.script;
-          load = hasLine "LoadCredential=greeting:/run/secrets/vars/jacquard-hello-greeting/value" helloUnit;
+          load = hasLine "LoadCredential=greeting:/run/secrets/vars/jacquard-hello_greeting/value" helloUnit;
           # A new value restarts the services that load it.
           restart = g.files.value.restartUnits;
         };
       expected = {
-        generators = [ "jacquard-hello-greeting" ];
+        generators = [ "jacquard-hello_greeting" ];
         prompt = "hidden";
         secret = true;
         script = ''cat "$prompts/value" > "$out/value"'';
         load = true;
         restart = [ "jacquard-app-hello-web.service" ];
+      };
+    };
+
+    # Generator names can't meet across apps: app a-b's need c and app a's
+    # need b-c would both be jacquard-a-b-c with `-` as the separator.
+    clanGeneratorNamesDistinct = {
+      expr =
+        let
+          secretApp =
+            name: need:
+            place {
+              service = jacquardLib.mkClanService {
+                flake = {
+                  packages.${system}.server = pkgs.hello;
+                  jacquardApps.${name} = {
+                    schema = 1;
+                    processes.main = {
+                      package = "server";
+                      env.SECRET = "{needs.${need}.path}";
+                    };
+                    needs.${need}.type = "secret";
+                    platforms = [ "linux" ];
+                  };
+                };
+                app = name;
+              };
+              instanceName = name;
+            };
+        in
+        lib.filter (lib.hasPrefix "jacquard-") (
+          builtins.attrNames
+            (machine [
+              (secretApp "a-b" "c")
+              (secretApp "a" "b-c")
+            ]).clan.core.vars.generators
+        );
+      expected = [
+        "jacquard-a-b_c"
+        "jacquard-a_b-c"
+      ];
+    };
+
+    # A pin below 1024 is refused at evaluation: the app's dynamic user has
+    # no capabilities, so it would only fail at start.
+    clanLowPortPin = {
+      expr = {
+        low = fails (
+          machine [
+            (place {
+              service = helloService;
+              instanceName = "hello";
+              settings.ports."web.http" = 80;
+            })
+          ]
+        ).jacquard.ports;
+        lowest = (
+          machine [
+            (place {
+              service = helloService;
+              instanceName = "hello";
+              settings.ports."web.http" = 1024;
+            })
+          ]
+        ).jacquard.ports;
+      };
+      expected = {
+        low = true;
+        lowest."hello.web.http" = 1024;
       };
     };
 
@@ -435,7 +503,7 @@ let
         in
         {
           units = jacquardUnits cfg;
-          restart = cfg.clan.core.vars.generators.jacquard-hello-greeting.files.value.restartUnits;
+          restart = cfg.clan.core.vars.generators.jacquard-hello_greeting.files.value.restartUnits;
         };
       expected = {
         units = [
@@ -483,8 +551,8 @@ let
         port = hasLine ''Environment="ALFRED_PORT=41000"'' alfredUnit;
         cache = hasLine ''Environment="XDG_CACHE_HOME=/var/lib/jacquard/alfred/cache"'' alfredUnit;
         loads = map (l: hasLine l alfredUnit) [
-          "LoadCredential=key:/run/secrets/vars/jacquard-alfred-key/value"
-          "LoadCredential=owner:/run/secrets/vars/jacquard-alfred-owner/value"
+          "LoadCredential=key:/run/secrets/vars/jacquard-alfred_key/value"
+          "LoadCredential=owner:/run/secrets/vars/jacquard-alfred_owner/value"
         ];
       };
       expected = {
@@ -521,8 +589,8 @@ let
       };
       expected = {
         generators = [
-          "jacquard-alfred-key"
-          "jacquard-alfred-owner"
+          "jacquard-alfred_key"
+          "jacquard-alfred_owner"
         ];
         state.jacquard-alfred.folders = [ "/var/lib/private/jacquard/alfred" ];
         exports.endpoints.hosts = [ "alfred.example.org" ];

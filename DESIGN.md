@@ -165,7 +165,7 @@ manifest, so a name the manifest doesn't declare is an error:
 | Setting | What the operator sets |
 |---------|------------------------|
 | `routes.<r>.host` | The hostname a route is served at (unset: loopback only). |
-| `ports."<proc>.<endpoint>"` | A port pin, instead of an allocated port. |
+| `ports."<proc>.<endpoint>"` | A port pin, instead of an allocated port: 1024 or above, since the app's dynamic user has no capabilities (a lower one fails evaluation). |
 | `needs.<n>.url` | Another app's route URL, for each `type = "app"` need. Unset: that app's route on the same machine, read from its placement (`jacquard.apps.<app>.routes.<r>.url`), so a renumbered port is followed; an evaluation error if it isn't placed there. A loopback URL typed here needs a port pin on its target. |
 | `params.<n>` | The manifest's parameters (default: the manifest's default). |
 
@@ -174,7 +174,7 @@ On each machine, an instance's NixOS module maps the manifest:
 | Manifest | Clan / NixOS |
 |----------|--------------|
 | processes | the systemd renderer's units in `systemd.units`, started by `multi-user.target` (timers by `timers.target`) |
-| `needs.<n>.type = "secret"` | a vars generator `jacquard-<app>-<n>` with one hidden prompt; the unit loads its file with `LoadCredential` |
+| `needs.<n>.type = "secret"` | a vars generator `jacquard-<app>_<n>` (`_` is in no app or need name, so two apps' generators can't meet) with one hidden prompt; the unit loads its file with `LoadCredential`, and a new value restarts the app's services but not its scheduled jobs |
 | `state.backup = true` | `clan.core.state.jacquard-<app>` (`/var/lib/private/jacquard/<app>`, where a dynamic user's state lives) |
 | routes | the `endpoints.hosts` export (Clan's certificates and DNS); `{route.<r>.url}` is `https://<host>`, or the loopback address without one |
 | ports | `allocatePorts` over every Jacquard app on the machine |

@@ -7,7 +7,7 @@
 # no module code. One role, `default`; per machine it renders the app's
 # systemd units with the systemd renderer and wires in what Clan owns:
 #
-#   needs.<n>.type = "secret"   a vars generator `jacquard-<app>-<n>`, one
+#   needs.<n>.type = "secret"   a vars generator `jacquard-<app>_<n>`, one
 #                               prompt; the unit loads its file through
 #                               LoadCredential
 #   state.backup = true         clan.core.state.jacquard-<app>
@@ -60,6 +60,13 @@ let
     types
     ;
 
+  # A port an app's dynamic user can bind: its CapabilityBoundingSet is
+  # empty, so a pin below 1024 would evaluate and then fail at start. Still
+  # a port underneath (for Clan's settings schema), with its own message.
+  unprivilegedPort = types.addCheck types.port (p: p >= 1024) // {
+    description = "port from 1024 to 65535 (an app's dynamic user can't bind below 1024)";
+  };
+
   # The options every Jacquard app on a machine shares. Imported by each
   # app's NixOS module; the module system imports a `key` once, so apps from
   # flakes pinning different Jacquard revisions still share one allocation
@@ -80,14 +87,14 @@ let
               description = "Every endpoint of the Jacquard apps on this machine, as `<app>.<process>.<endpoint>`.";
             };
             portPins = mkOption {
-              type = types.attrsOf types.port;
+              type = types.attrsOf unprivilegedPort;
               default = { };
               description = "Endpoints (`<app>.<process>.<endpoint>`) pinned to a port; set per placement through the instance's `ports`.";
             };
             portRange = mkOption {
               type = types.submodule {
-                options.start = mkOption { type = types.port; };
-                options.end = mkOption { type = types.port; };
+                options.start = mkOption { type = unprivilegedPort; };
+                options.end = mkOption { type = unprivilegedPort; };
               };
               default = ports.defaultRange;
               description = "The loopback ports Jacquard allocates from on this machine.";
@@ -155,7 +162,9 @@ let
       routes = m.routes or { };
       endpoints = manifest.endpoints m;
       backup = (m.state or null) != null && (m.state.backup or false);
-      generator = n: "jacquard-${app}-${n}";
+      # `_` is in no app or need name, so two apps' generators never meet
+      # (with `-`, app a-b's need c and app a's need b-c would).
+      generator = n: "jacquard-${app}_${n}";
       key = pe: "${app}.${pe}";
     in
     if !(elem "linux" m.platforms) then
@@ -200,9 +209,9 @@ let
                 ports = genAttrs endpoints (
                   pe:
                   mkOption {
-                    type = types.nullOr types.port;
+                    type = types.nullOr unprivilegedPort;
                     default = null;
-                    description = "Pin endpoint `${pe}` to this loopback port instead of allocating one.";
+                    description = "Pin endpoint `${pe}` to this loopback port (1024 or above) instead of allocating one.";
                   }
                 );
                 needs = genAttrs appNeeds (n: {
