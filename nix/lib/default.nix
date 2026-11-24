@@ -12,6 +12,10 @@ let
     systemd = import ../renderers/systemd.nix { inherit lib manifest common; };
     dev = import ../renderers/dev.nix { inherit lib manifest common; };
   };
+  clan = import ./clan.nix {
+    inherit lib manifest ports;
+    inherit (renderers) systemd;
+  };
 in
 {
   # App manifests (DESIGN.md §3): schema v1, validation, placeholders.
@@ -31,9 +35,14 @@ in
   allocatePorts = ports.allocate;
   inherit (ports) appEndpoints;
 
-  # Renderers (DESIGN.md §4): systemd (the core of phase 2's Clan
-  # service) and dev (`jacquard dev`).
+  # Renderers (DESIGN.md §4): systemd (the core of the Clan service) and
+  # dev (`jacquard dev`).
   inherit renderers;
   devInfo = renderers.dev.info;
   renderDev = renderers.dev.render;
+
+  # The Clan service (DESIGN.md §6): `{ flake; app; }` → a clan.service
+  # module, and the NixOS options its instances share on a machine.
+  inherit (clan) mkClanService;
+  clanMachineModule = clan.machineModule;
 }

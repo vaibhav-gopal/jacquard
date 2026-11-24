@@ -89,6 +89,14 @@
           # Apps: manifest schema and placeholders, port allocation, renderers.
           lib-tests-apps = import ./nix/tests/apps.nix { inherit pkgs; jacquardLib = self.lib; };
         }
+        # The Clan service, evaluated in a NixOS configuration (Linux only).
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          lib-tests-clan = import ./nix/tests/clan-service.nix {
+            inherit pkgs;
+            jacquardLib = self.lib;
+            inherit (nixpkgs.lib) nixosSystem;
+          };
+        }
       );
 
       devShells = forAllSystems (pkgs: {

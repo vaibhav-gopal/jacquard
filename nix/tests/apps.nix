@@ -21,7 +21,11 @@ let
   };
 
   helloManifest = import ../../examples/hello-app/jacquard.nix;
-  helloFlake = (import ../../examples/hello-app/flake.nix).outputs { nixpkgs = fakeNixpkgs; };
+  helloFlake = (import ../../examples/hello-app/flake.nix).outputs {
+    self = helloFlake;
+    nixpkgs = fakeNixpkgs;
+    jacquard.lib = jacquardLib;
+  };
   helloPackages = helloFlake.packages.${system};
 
   # The example app rendered for systemd on a machine `box`.
