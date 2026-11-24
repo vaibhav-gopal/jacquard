@@ -327,6 +327,8 @@ let
           secret = g.files.value.secret;
           script = g.script;
           load = hasLine "LoadCredential=greeting:/run/secrets/vars/jacquard-hello-greeting/value" helloUnit;
+          # A new value restarts the services that load it.
+          restart = g.files.value.restartUnits;
         };
       expected = {
         generators = [ "jacquard-hello-greeting" ];
@@ -334,6 +336,7 @@ let
         secret = true;
         script = ''cat "$prompts/value" > "$out/value"'';
         load = true;
+        restart = [ "jacquard-app-hello-web.service" ];
       };
     };
 

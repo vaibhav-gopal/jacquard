@@ -295,7 +295,9 @@ let
                   }) rendered.units;
 
                   # One prompt per secret, asked by `clan vars generate`; the
-                  # value never reaches the store or the inventory.
+                  # value never reaches the store or the inventory. A new
+                  # value restarts the services, which read it only at start
+                  # (LoadCredential).
                   clan.core.vars.generators = listToAttrs (
                     map (
                       n:
@@ -306,6 +308,7 @@ let
                           persist = false;
                         };
                         files.value.secret = true;
+                        files.value.restartUnits = filter (hasSuffix ".service") (attrNames rendered.units);
                         script = ''cat "$prompts/value" > "$out/value"'';
                       }
                     ) secretNeeds

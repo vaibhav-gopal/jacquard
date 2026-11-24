@@ -123,6 +123,11 @@
             );
             expected = true;
           };
+          # Clan's vars restart the services when a secret changes.
+          restart = {
+            expr = cfg.clan.core.vars.generators.jacquard-alfred-key.files.value.restartUnits;
+            expected = [ "jacquard-app-alfred-server.service" ];
+          };
           state = {
             expr = cfg.clan.core.state.jacquard-alfred.folders;
             expected = [ "/var/lib/private/jacquard/alfred" ];
