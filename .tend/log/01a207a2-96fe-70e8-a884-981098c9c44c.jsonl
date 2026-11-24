@@ -1,0 +1,2 @@
+{"batch":"01a207a2-96fe-70e8-a884-981098c9c44c","after":"01a2079e-3d0e-7146-a0c9-f889bae2748b","author":"user","at":1795424425725,"message":"trusts agent:hub-worker at propose"}
+{"op":"trust.set","agent":"agent:hub-worker","grant":{"trust":"propose"}}
