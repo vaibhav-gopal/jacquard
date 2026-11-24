@@ -407,6 +407,46 @@ let
       };
     };
 
+    # A scheduled job's service is left out: its timer starts it, and a
+    # restart would run it off-schedule.
+    clanRestartSkipsScheduled = {
+      expr =
+        let
+          cfg = machine [
+            (place {
+              service = jacquardLib.mkClanService {
+                flake = helloFlake // {
+                  jacquardApps.hello = lib.recursiveUpdate helloFlake.jacquardApps.hello {
+                    processes.sweep = {
+                      package = "hello-server";
+                      command = [
+                        "hello-server"
+                        "--sweep"
+                      ];
+                      schedule = "daily";
+                    };
+                  };
+                };
+                app = "hello";
+              };
+              instanceName = "hello";
+            })
+          ];
+        in
+        {
+          units = jacquardUnits cfg;
+          restart = cfg.clan.core.vars.generators.jacquard-hello-greeting.files.value.restartUnits;
+        };
+      expected = {
+        units = [
+          "jacquard-app-hello-sweep.service"
+          "jacquard-app-hello-sweep.timer"
+          "jacquard-app-hello-web.service"
+        ];
+        restart = [ "jacquard-app-hello-web.service" ];
+      };
+    };
+
     # State: backed up only where the manifest asks (hello says backup = false).
     clanNoStateWithoutBackup = {
       expr = box.clan.core.state;

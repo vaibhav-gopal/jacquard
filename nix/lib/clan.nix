@@ -290,6 +290,13 @@ let
                     routes = mapAttrs (r: _: routeUrl r) routes;
                   };
                   rendered = systemd.render { inherit pkgs inst; };
+                  # The services of processes without a schedule. A
+                  # scheduled one's service is a oneshot its timer starts,
+                  # which reads its secrets afresh each run: restarting it
+                  # would run the job off-schedule.
+                  longRunning = map (pn: "${systemd.unitBase app pn}.service") (
+                    filter (pn: (m.processes.${pn}.schedule or null) == null) (attrNames m.processes)
+                  );
                   wantedBy =
                     name:
                     if !(elem name rendered.meta.start) then
@@ -337,7 +344,7 @@ let
                           persist = false;
                         };
                         files.value.secret = true;
-                        files.value.restartUnits = filter (hasSuffix ".service") (attrNames rendered.units);
+                        files.value.restartUnits = longRunning;
                         script = ''cat "$prompts/value" > "$out/value"'';
                       }
                     ) secretNeeds
