@@ -30,7 +30,11 @@
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (nixpkgs) lib;
 
-      helloApp = (import "${jacquard}/examples/hello-app/flake.nix").outputs { inherit nixpkgs; };
+      # The example app's flake, its jacquard input this one.
+      helloApp = (import "${jacquard}/examples/hello-app/flake.nix").outputs {
+        self = helloApp;
+        inherit nixpkgs jacquard;
+      };
       # Alfred's manifest; its package stands in (evaluation only).
       alfredApp = {
         packages.${system}.alfred-server = pkgs.hello;
@@ -43,10 +47,7 @@
 
         # What each app's flake exports, here in the clan's own flake.
         modules = {
-          hello = jacquard.lib.mkClanService {
-            flake = helloApp;
-            app = "hello";
-          };
+          hello = helloApp.clan.modules.hello;
           alfred = jacquard.lib.mkClanService {
             flake = alfredApp;
             app = "alfred";

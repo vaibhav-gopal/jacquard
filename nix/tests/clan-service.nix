@@ -25,7 +25,11 @@ let
       "aarch64-darwin"
     ] (_: pkgs);
   };
-  helloFlake = (import ../../examples/hello-app/flake.nix).outputs { nixpkgs = fakeNixpkgs; };
+  helloFlake = (import ../../examples/hello-app/flake.nix).outputs {
+    self = helloFlake;
+    nixpkgs = fakeNixpkgs;
+    jacquard.lib = jacquardLib;
+  };
 
   # A second app, so ports are allocated across apps on one machine.
   echoFlake = {
@@ -127,10 +131,8 @@ let
       ++ map (p: p.nixosModule) placed;
     }).config;
 
-  helloService = jacquardLib.mkClanService {
-    flake = helloFlake;
-    app = "hello";
-  };
+  # The example's own export, as a newcomer's flake would write it.
+  helloService = helloFlake.clan.modules.hello;
   echoService = jacquardLib.mkClanService {
     flake = echoFlake;
     app = "echo";

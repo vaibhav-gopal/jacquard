@@ -224,4 +224,4 @@ bin-pack (placement is declared); and isn't a CI system.
 | `nix/tests/fixtures/` | Real manifests the tests run. |
 | `crates/jacquard` | The CLI: `check` and `dev`. |
 | `crates/jacquard-nix` | `nix eval` and `nix build` over an argv-only process runner. |
-| `examples/hello-app` | A small app with its manifest. |
+| `examples/hello-app` | A small app with its manifest and its Clan service (`clan.modules.hello`). |

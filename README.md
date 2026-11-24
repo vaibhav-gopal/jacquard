@@ -99,7 +99,9 @@ with `clan.core.state`, so a Clan backup service takes it), the secret
 loaded with `LoadCredential`, a loopback port picked for it, and
 `hello.example.org` exported to Clan as an endpoint.
 
-A complete example app is in [`examples/hello-app`](examples/hello-app).
+A complete example app is in [`examples/hello-app`](examples/hello-app):
+its package, its manifest and its `clan.modules.hello`, ready for a clan's
+inventory to place.
 
 ## What the Clan service does
 
