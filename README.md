@@ -118,12 +118,17 @@ generated from the manifest, so a name it doesn't declare is an error:
 
 ```nix
 settings = {
-  routes.<route>.host = "app.example.org";   # unset: the route stays on loopback
-  ports."<process>.<endpoint>" = 41500;      # pin a port instead of allocating one
-  needs.<need> = "https://other.example.org"; # another app's URL (required)
-  params.<param> = "value";                  # defaults to the manifest's
+  routes.<route>.host = "app.example.org";       # unset: the route stays on loopback
+  ports."<process>.<endpoint>" = 41500;          # pin a port instead of allocating one
+  needs.<need>.url = "https://other.example.org"; # unset: the app placed on this machine
+  params.<param> = "value";                      # defaults to the manifest's
 };
 ```
+
+Unpinned ports are allocated over every Jacquard app on the machine, so
+placing another app can renumber them. An app need left unset follows its
+target on the same machine through the renumbering; a loopback URL you type
+into `needs.<need>.url` doesn't, so pin the target's port if you write one.
 
 Each machine also publishes its apps' routes (hostname and loopback
 address) as `jacquard.apps.<app>.routes`, for whatever proxy serves them.
@@ -152,7 +157,7 @@ details.
 | `jacquard check [path]` | The same check from the command line, for a project's CI. |
 | `jacquard dev [app]` | Run an app locally from its manifest, with free ports, a local state directory and dev secrets from `./.jacquard/secrets/`. |
 | `jacquard.lib.renderers.systemd` | Render an app as hardened systemd units with health probes. |
-| `jacquard.lib.allocatePorts` | Give each endpoint on a machine a stable loopback port (pure Nix). |
+| `jacquard.lib.allocatePorts` | Give each endpoint on a machine a loopback port (pure Nix): deterministic for the same apps, but placing another app can renumber unpinned ones. |
 
 ## Use it locally
 

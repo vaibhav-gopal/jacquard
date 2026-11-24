@@ -184,14 +184,50 @@ let
     app = "hello";
   };
   searchingUnit =
-    settings:
-    unitText (machine [
-      (place {
-        service = searchingHello;
-        instanceName = "hello";
-        inherit settings;
-      })
-    ]) "jacquard-app-hello-web.service";
+    {
+      settings ? { },
+      others ? [ ],
+    }:
+    let
+      cfg = machine (
+        [
+          (place {
+            service = searchingHello;
+            instanceName = "hello";
+            inherit settings;
+          })
+        ]
+        ++ others
+      );
+    in
+    {
+      inherit (cfg.jacquard) ports;
+      search = lineOf "Environment=\"SEARCH=" (unitText cfg "jacquard-app-hello-web.service");
+    };
+
+  # The app hello needs, with the route `api`.
+  search = place {
+    service = jacquardLib.mkClanService {
+      flake = {
+        packages.${system}.search-server = pkgs.hello;
+        jacquardApps.search = {
+          schema = 1;
+          processes.main = {
+            package = "search-server";
+            command = [
+              "search-server"
+              "{listen.http.port}"
+            ];
+            listen.http.protocol = "http";
+          };
+          routes.api.endpoint = "main.http";
+          platforms = [ "linux" ];
+        };
+      };
+      app = "search";
+    };
+    instanceName = "search";
+  };
   alfredUnit = unitText alfredBox "jacquard-app-alfred-server.service";
 
   tests = {
@@ -219,17 +255,46 @@ let
       }).exports;
       expected = true;
     };
-    # Another app's URL comes from the placement, and has no default.
+    # Another app's URL: given by the placement (an app elsewhere), else
+    # read from the app placed on this machine; an error with neither.
     clanAppNeed = {
       expr = {
-        given = hasLine ''Environment="SEARCH=https://search.example.org"'' (searchingUnit {
-          needs.search = "https://search.example.org";
-        });
-        missing = fails (searchingUnit { });
+        given =
+          (searchingUnit {
+            settings.needs.search.url = "https://search.example.org";
+          }).search;
+        missing = fails (searchingUnit { }).search;
+        # The target's route on this machine, through its own placement.
+        local = (searchingUnit { others = [ search ]; }).search;
       };
       expected = {
-        given = true;
+        given = ''Environment="SEARCH=https://search.example.org"'';
         missing = true;
+        local = ''Environment="SEARCH=http://127.0.0.1:41001"'';
+      };
+    };
+    # Placing another app renumbers the target (echo sorts first), and the
+    # need follows it instead of reaching whatever now holds the old port.
+    clanAppNeedFollowsRenumbering = {
+      expr =
+        let
+          before = searchingUnit { others = [ search ]; };
+          after = searchingUnit {
+            others = [
+              search
+              echo
+            ];
+          };
+        in
+        {
+          before = before.ports."search.main.http";
+          after = after.ports."search.main.http";
+          follows = after.search == ''Environment="SEARCH=http://127.0.0.1:${toString after.ports."search.main.http"}"'';
+        };
+      expected = {
+        before = 41001;
+        after = 41002;
+        follows = true;
       };
     };
     clanInvalidManifest = {

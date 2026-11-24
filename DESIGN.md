@@ -166,7 +166,7 @@ manifest, so a name the manifest doesn't declare is an error:
 |---------|------------------------|
 | `routes.<r>.host` | The hostname a route is served at (unset: loopback only). |
 | `ports."<proc>.<endpoint>"` | A port pin, instead of an allocated port. |
-| `needs.<n>` | Another app's route URL, for each `type = "app"` need (required). |
+| `needs.<n>.url` | Another app's route URL, for each `type = "app"` need. Unset: that app's route on the same machine, read from its placement (`jacquard.apps.<app>.routes.<r>.url`), so a renumbered port is followed; an evaluation error if it isn't placed there. A loopback URL typed here needs a port pin on its target. |
 | `params.<n>` | The manifest's parameters (default: the manifest's default). |
 
 On each machine, an instance's NixOS module maps the manifest:
@@ -186,7 +186,10 @@ Jacquard app on the machine (`jacquard.endpoints`, with pins in
 `jacquard.portPins`); one module, imported once by its `key`, allocates
 `jacquard.ports` over the whole list. Unpinned ports follow the sorted list,
 so placing a new app can renumber the others: all loopback, and all
-redeployed together.
+redeployed together. Whatever reaches a port reads it from the configuration
+for that reason: an app need resolves to its target's route through
+`jacquard.apps`, never a number typed elsewhere, unless the operator gives
+a URL (and a loopback one then needs a pin on its target).
 
 **Serving routes.** The export gives a route a name and a certificate;
 nothing in Jacquard proxies to it. Each machine publishes its apps' routes as

@@ -24,7 +24,11 @@
 # module shared by all of them (deduplicated by its `key`) allocates
 # `jacquard.ports` over the machine's whole list. Unpinned ports depend on
 # the sorted list, so placing a new app may renumber others (all of them
-# loopback, all redeployed together); `settings.ports` pins one.
+# loopback, all redeployed together); `settings.ports` pins one. Anything
+# that reaches a port must therefore read it from the configuration, never
+# from a number typed elsewhere: an app need left unset resolves to the
+# target's route on this machine (`jacquard.apps.<app>.routes`), and a
+# hand-typed loopback URL needs a pin on its target.
 #
 # One instance of an app per machine: units, state and secrets are named
 # after the app, not the instance.
@@ -201,13 +205,21 @@ let
                     description = "Pin endpoint `${pe}` to this loopback port instead of allocating one.";
                   }
                 );
-                needs = genAttrs appNeeds (
-                  n:
-                  mkOption {
-                    type = types.str;
-                    description = "The URL of `${m.needs.${n}.app}`'s route `${m.needs.${n}.endpoint}`, which this app needs as `${n}`.";
-                  }
-                );
+                needs = genAttrs appNeeds (n: {
+                  url = mkOption {
+                    type = types.nullOr types.str;
+                    default = null;
+                    example = "https://${m.needs.${n}.app}.example.org";
+                    description = ''
+                      The URL of `${m.needs.${n}.app}`'s route `${m.needs.${n}.endpoint}`, which this app needs as `${n}`.
+                      Unset: that route of the app placed on this machine, read from its placement
+                      (`jacquard.apps.${m.needs.${n}.app}.routes.${m.needs.${n}.endpoint}.url`), so it follows the
+                      app if its port is renumbered; an evaluation error if the app isn't placed here.
+                      Set it for an app on another machine. A loopback URL typed here goes stale when
+                      ports are renumbered (placing another app may move them): pin the target's port.
+                    '';
+                  };
+                });
                 params = mapAttrs (
                   n: d:
                   mkOption {
@@ -241,6 +253,23 @@ let
                   address = r: "127.0.0.1:${toString (port routes.${r}.endpoint)}";
                   host = r: settings.routes.${r}.host;
                   routeUrl = r: if host r != null then "https://${host r}" else "http://${address r}";
+                  # An app need: the URL the placement gives, else the
+                  # route of the app placed on this machine, read from its
+                  # own placement so a renumbered port is followed.
+                  needUrl =
+                    n:
+                    let
+                      need = m.needs.${n};
+                      other =
+                        config.jacquard.apps.${need.app} or (throw (
+                          "jacquard: app `${app}` needs `${need.app}` (as `${n}`), which isn't placed on `${machine}`:"
+                          + " place it here, or set needs.${n}.url to where it runs"
+                        ));
+                    in
+                    if settings.needs.${n}.url != null then
+                      settings.needs.${n}.url
+                    else
+                      (other.routes.${need.endpoint} or (throw "jacquard: app `${app}` needs route `${need.endpoint}` of `${need.app}` (as `${n}`), which it doesn't declare")).url;
                   inst = {
                     inherit app machine;
                     manifest = m;
@@ -250,7 +279,7 @@ let
                     ctx = {
                       inherit app machine port routeUrl;
                       inherit (settings) params;
-                      needUrl = n: settings.needs.${n};
+                      inherit needUrl;
                       # Clan serves a route at its own hostname's root.
                       routePrefix = _: "";
                     };
