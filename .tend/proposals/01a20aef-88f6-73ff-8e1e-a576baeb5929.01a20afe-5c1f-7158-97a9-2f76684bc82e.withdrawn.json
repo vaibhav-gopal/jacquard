@@ -1,0 +1,10 @@
+{
+  "id": "01a20afe-5c1f-7158-97a9-2f76684bc82e",
+  "proposal": "01a20aef-88f6-73ff-8e1e-a576baeb5929",
+  "event": {
+    "kind": "withdrawn",
+    "reason": "A review of the branch changed what four of its claims say (needs resolve on the same machine, generator names use `_`, restartUnits leaves out scheduled jobs, port pins are 1024 or above); refiled with them as one proposal.",
+    "by": "agent:hub-worker",
+    "at": 1795480771615
+  }
+}

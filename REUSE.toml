@@ -5,4 +5,4 @@ version = 1
 path = "**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Vaibhav Gopal"
-SPDX-License-Identifier = "GPL-3.0-only WITH AdditionRef-Open-Project-Exception-1.0 OR LicenseRef-Royalty-Free-1.0 OR LicenseRef-Commercial-1.0"
+SPDX-License-Identifier = "MIT"

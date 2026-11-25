@@ -1,0 +1,166 @@
+{
+  "id": "01a20afe-d8c7-74a0-aa58-a3727aa333d4",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "author": "agent:hub-worker",
+  "agent": "01a1d19f-fa21-7026-b108-1b85e68175e5",
+  "rationale": "mkClanService is written (f8bfcd1, b14f2f5, and the review's fixes 2be0769, 4b6e39d, 4ef6db3, 61e3ca2) and its lib-tests-clan and minimal-clan checks passed in NixOS-WSL before the fixes; it needs its own node under the Nix library with the claims that say what it does and why. The user chose MIT and to open Jacquard to strangers on 2026-11-23, which waits on the baseline's MIT combo (graft 01a207a7) and on extends.toml declaring contributions open. Replaces the withdrawn 01a20aef-88f6.",
+  "why": "this agent's trust level is `propose`",
+  "ops": [
+    {
+      "op": "node.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "parent": "01a10afe-f5e3-7798-a5ba-39ac483e32a0",
+      "name": "Clan service",
+      "kind": "component",
+      "intent": "jacquard.lib.mkClanService { flake; app; }: an app's manifest as a clan.service module the app's own flake exports (clan.modules.<app>), placed with Clan's inventory (module.input) and no module code. Per machine it renders the systemd renderer's units into the NixOS configuration and wires in what Clan owns: secrets as vars generators, backed-up state as clan.core.state, routes as the endpoints.hosts export; ports are allocated across every Jacquard app on the machine.",
+      "status": "building"
+    },
+    {
+      "op": "milestone.assign",
+      "milestone": "01a2079d-b7aa-72f2-9fb7-96aedb261fdc",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "on": true
+    },
+    {
+      "op": "node.code.link",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "link": {
+        "kind": "path",
+        "value": "nix/lib/clan.nix"
+      }
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69a0aa04b74",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "mkClanService takes the app's flake and the app's name ({ flake = self; app = \"<app>\"; }), not the manifest alone",
+      "why": "A manifest names neither its app (the attribute name in jacquardApps) nor its packages (process.package names one of the flake's packages), so the service needs both from the flake; the todo's first sketch (mkClanService self.jacquardApps.<app>) couldn't render a unit."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69b9259888a",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "One role, default, whose settings are generated from the manifest: routes.<route>.host (unset: the route stays on loopback), ports.\"<process>.<endpoint>\" (a pin, 1024 or above), needs.<need>.url and params.<param> (defaulting to the manifest's); a name the manifest doesn't declare is an error",
+      "why": "The manifest owns what can vary per placement and the operator only picks values, so the interface is derived, never written by hand, and a typo fails evaluation instead of being ignored. A pin below 1024 would evaluate and then fail at start: the app's dynamic user has an empty CapabilityBoundingSet."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69cfafc9777",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "Ports are allocated over every Jacquard app on the machine through NixOS options the apps share (jacquard.endpoints, portPins, portRange, ports, apps), from one module deduplicated by its key jacquard/clan-machine/v1; unpinned ports follow the sorted list, so placing a new app may renumber the others' loopback ports, and whatever reaches a port reads it from the configuration",
+      "why": "A Clan instance sees only its own service's instances, never other apps', so allocation can't happen in perInstance; the module system imports a key once, so apps from flakes pinning different Jacquard revisions still share one allocation (the interface stays stable, and the key's version is bumped if it changes)."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69ddc764963",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "An app need left unset (needs.<n>.url = null) resolves to the needed app's route placed on the same machine, read from that app's placement (jacquard.apps.<app>.routes.<r>.url), and fails evaluation if that app isn't placed there; a URL given is used as is, and a loopback one typed by hand needs a port pin on its target",
+      "why": "A review found that a hand-typed loopback URL silently re-pointed at another app once placing a new app renumbered the ports, credentials included; read from the configuration, the URL follows the renumbering (test clanAppNeedFollowsRenumbering)."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69e3aab015c",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "Each secret need is a vars generator jacquard-<app>_<need> with one hidden prompt (persist false) and one secret file, value, which the app's services load with LoadCredential; restartUnits lists the services of processes without a schedule",
+      "why": "The value never reaches the store or the inventory. `_` is in no app or need name, so two apps' generators never meet (with `-`, app a-b's need c and app a's need b-c did). Long-running services read secrets only at start, so a new value restarts them; a scheduled job reads them afresh each run, and restarting its oneshot would run it off-schedule."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c69ff356822a",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "state.backup = true registers clan.core.state.jacquard-<app> with /var/lib/private/jacquard/<app>; routes are exported as endpoints.hosts (the hostnames set), and each machine publishes jacquard.apps.<app>.routes (host, loopback address, URL, prefix, websockets) for a proxy",
+      "why": "With DynamicUser, StateDirectory keeps the data under /var/lib/private; Clan's endpoints export carries no port or prefix, so what a proxy needs stays on the machine."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a02ffe6d8d",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "An app is placed at most once per machine, and only on Linux (manifest platforms must include linux)",
+      "why": "Units, state and secrets are named after the app, not the instance; jacquard.apps.<app>.instance conflicts when two instances place it. The service renders systemd units."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a1b1b45b1f",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "Clan's own evaluation of the service is a flake of its own (nix/tests/clan, its lock committed), with clan-core as its input; Jacquard's flake keeps taking only nixpkgs and crane, and lib-tests-clan evaluates the service in a NixOS configuration beside a stub of the Clan options it writes. Both place the example app's own clan.modules.hello",
+      "why": "The small-footprint rule for Jacquard's flake inputs; the stub keeps a fast check in nix flake check, the minimal clan proves it against Clan itself, and placing the example's export proves what the README tells a newcomer to write."
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a20b5158e9",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "text": "mkClanService takes { flake; app; }, not a manifest",
+      "why": "The phase-2 todo sketched `jacquard.lib.mkClanService self.jacquardApps.<app>`. A manifest names neither the app nor its packages, so the function takes the flake and the app's name. An app's flake writes `clan.modules.<app> = jacquard.lib.mkClanService { flake = self; app = \"<app>\"; };`, as examples/hello-app now does."
+    },
+    {
+      "op": "journal.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a327eb6fb0",
+      "kind": "misstep",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "title": "An app need was a typed URL, and renumbered ports re-pointed it silently",
+      "body": "The first mkClanService took needs.<n> as a required URL. Ports on a machine follow the sorted list of every endpoint, so placing another app renumbers them (clanPortsAcrossApps moved hello from 41000 to 41001), and a loopback URL typed for a need then reached whatever took the old port, credentials included, with nothing failing. Lesson: anything that reaches an allocated port reads it from the configuration; needs.<n>.url is now optional and unset resolves through jacquard.apps on the same machine. Found by a fresh review of the branch.",
+      "supersedes": null
+    },
+    {
+      "op": "claim.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a4188dd238",
+      "node": null,
+      "text": "Jacquard moves to MIT and opens to contributions",
+      "why": "The user chose MIT for Jacquard (and tend and thalam) on 2026-11-23, and asked that Jacquard welcome strangers: a README for someone new, CONTRIBUTING.md, PRs welcome. The license is the baseline's: an `mit` combo is asked of vg-paradigms (graft 01a207a7), and extends.toml then picks it; contributions open is extends.toml's `contributions = \"open\"`, which needs a public repo and brings the baseline's contribution terms, sign-off checks and CI with it."
+    },
+    {
+      "op": "journal.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a5a9e4ca86",
+      "kind": "note",
+      "node": "01a20afe-d2cd-71ab-8d3e-c699153372dc",
+      "title": "Alfred's manifest through mkClanService: what isn't carried yet",
+      "body": "Alfred's jacquardApps.alfred (fixture nix/tests/fixtures/alfred.nix) validates and renders: one hardened unit, two vars generators (key, owner), state backed up, alfred.example.org exported. What the service doesn't carry: (1) `--auth tailnet` reads the caller from a loopback peer's Tailscale login; behind a proxy serving the endpoints.hosts hostname the peer is the proxy, so tailnet auth needs `tailscale serve` in front (todo: the clan-community tailscale service) or the placement sets params.auth = \"pairing\". (2) The route's websockets and root-only prefix aren't in Clan's endpoints export; only jacquard.apps.alfred.routes says them, for a proxy to read. (3) XDG_CACHE_HOME = {state}/cache puts the cache in backed-up state, waiting on the {cache} graft (01a20224). (4) needs.owner can't be optional and a route can't say local/personal, Alfred's own todo. (5) The health check (/api/health) gates nothing under Clan: it is renderer meta only. The fixture was copied from Alfred's flake by an earlier worker and matches Alfred's claim on it; it wasn't diffed against Alfred's flake.nix here.",
+      "supersedes": null
+    },
+    {
+      "op": "todo.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a6db422145",
+      "title": "Switch Jacquard's license to MIT once the baseline has an mit combo",
+      "body": "When vg-paradigms releases an `mit` combo (graft 01a207a7) and Jacquard's pin moves to it: extends.toml `[license] combo = \"mit\"` (the user's), `tend baseline render --write` (LICENSE.md, LICENSES/, REUSE.toml), Cargo.toml's workspace `license = \"MIT\"`, and the flake's package meta.license = lib.licenses.mit; then tend check (license.files, license.manifest).",
+      "by": "agent",
+      "refs": [],
+      "waits_on": [
+        {
+          "on": "graft:01a207a7-c11d-76b3-9513-8cc0e7039c4d"
+        }
+      ],
+      "milestone": "01a2079d-b7aa-72f2-9fb7-96aedb261fdc"
+    },
+    {
+      "op": "todo.add",
+      "id": "01a20afe-d2cd-71ab-8d3e-c6a709477695",
+      "title": "Declare Jacquard open to contributions (extends.toml contributions = \"open\") and re-render",
+      "body": "Takes LICENSE.md's 'doesn't take contributions' out (the baseline renders the contribution terms instead), turns on sign-off checks and the rules for open projects (CI). Needs the GitHub repo public. extends.toml is the user's: proposal 01a20aef-a3a2, or `tend baseline contributions`.",
+      "by": "user",
+      "refs": [],
+      "waits_on": [],
+      "milestone": null
+    },
+    {
+      "op": "todo.status",
+      "id": "01a2079e-0429-7207-9810-b071c229b67e",
+      "status": "doing",
+      "reason": "Written with both evaluation tests, which passed in NixOS-WSL before the review's fixes; done once they pass again on 61e3ca2."
+    }
+  ],
+  "at": 1795480803527,
+  "from_draft": "01a20af9-95b5-743f-925f-76d24db5da23",
+  "origin": {
+    "model": "opus",
+    "harness": "claude-code 2.1.331",
+    "session": "01a20ae8-90a8-73d5-989f-db439681c2a8",
+    "machine": "VGHYDRA",
+    "repo": "C:/Users/Vaibhav/AppData/Roaming/tend/hub/worktrees/jacquard-phase2-openness-co-61a8b224a4e9",
+    "branch": "hub/phase2-openness-cont-61a8b224a4e9",
+    "commit": "61e3ca2",
+    "tend": "tend 0.1.0",
+    "via": "hub-worker",
+    "parent": "c00ef262-5881-403c-818a-d731b03f96f2",
+    "worker": "61a8b224a4e9"
+  }
+}

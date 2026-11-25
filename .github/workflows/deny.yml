@@ -1,0 +1,28 @@
+# RustSec advisories, banned crates and dependency sources: see deny.toml. Licenses are `tend check`'s.
+# Rendered by the vg-paradigms baseline (rust profile) for a project open to contributions only (rule
+# ci.open): ask the baseline to change it. A closed project has no workflow; its checks run in git hooks.
+name: deny
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: jacquard
+      # Each private repo this one depends on by path, beside it, through a read-only deploy key
+      # (toolbox pattern: deploy key per private dependency).
+      # On the runner, not cargo-deny-action's container: its musl toolchain isn't the one
+      # rust-toolchain.toml asks for.
+      # the toolchain, components and targets rust-toolchain.toml pins
+      - run: rustup toolchain install
+        working-directory: jacquard
+      - uses: taiki-e/install-action@cargo-deny
+      - run: cargo deny --workspace check advisories bans sources
+        working-directory: jacquard
