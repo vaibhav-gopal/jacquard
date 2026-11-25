@@ -154,12 +154,13 @@ own in `.tend/conduct.md`, which only the user writes.
 - **js.bun**: JavaScript projects use bun and bunx, never npm, npx, yarn or pnpm (no npm, yarn or pnpm lockfiles).
 - **env.no-secrets**: No secrets in the repo: no .env files or private keys are committed.
 - **deps.pinned** (files Cargo.toml, package.json, pyproject.toml, flake.nix; on dependency): `tend_conduct` with section "rule:deps.pinned"
-- **ci.closed** (files .github/workflows/**; on workflow): `tend_conduct` with section "rule:ci.closed"
+- **ci.open** (files .github/workflows/**; on workflow): `tend_conduct` with section "rule:ci.open"
 - **checks.contract** (files tests/**, benches/**, xtask/**, scripts/**; on check): `tend_conduct` with section "rule:checks.contract"
 - **checks.commands** (files tests/**, benches/**, xtask/**, scripts/**, flake.nix; on check): `tend_conduct` with section "rule:checks.commands"
 - **rust.toolchain-pinned**: A Rust project pins its toolchain (and components) in rust-toolchain.toml.
 - **rust.lockfile** (warn): Binaries and workspaces commit Cargo.lock.
 - **rust.clippy-clean** (advice): Code is clippy-clean with warnings denied (cargo clippy --all-targets -- -D warnings), under every feature set the project builds.
+- **rust.ci-reads-toolchain** (advice): Where a project runs CI, it takes the toolchain from rust-toolchain.toml (rustup reads it when cargo runs); a workflow never pins a second version beside it, except a nightly where only nightly will do (Miri, fuzzing).
 - **rust.features-additive** (advice): Features only add: one never changes a type, a default or a behaviour another crate may rely on, since features unify across a build.
 
 ### Rust
@@ -195,20 +196,16 @@ own in `.tend/conduct.md`, which only the user writes.
 
 ## This project's design
 
-Continuous deployment for Nix-built machines and apps across a fleet over Tailscale: pull agents, regression-only gating, self-verifying rollback.
+An app manifest for Nix: the app's own flake says how it runs (jacquardApps.<name>, plain data), Clan says where, and Jacquard turns one into the other: the manifest's schema and validation (`jacquard check`), local runs (`jacquard dev`), the systemd renderer, port allocation, and (phase 2) a Clan service built from a manifest.
 
-- Every fact has exactly one owner (the project's build, the app manifest, the placement, the machine source, Jacquard), and nobody reaches into another owner's internals; the contracts are separate, versioned and validated, and changing one never requires editing another.
-- Jacquard reads exactly two flakes and they stay independent: the machine source is read-only to Jacquard, and the deployments repo is the only flake whose lock it writes. A release is an immutable (machine source rev, deployments rev) pair with its evaluated plan and build results, so pushing dotfiles redeploys machines and pushing deployments redeploys apps, without either waiting on the other.
-- A machine's units are system (its NixOS or darwin configuration), home or home:<user> (standalone home-manager, only for machines without a system config), agent, and app:<name> (one app's rendered units); each has its own generations and rollback.
-- Out of scope: native Windows (left to vg-dotfiles; Windows takes part via NixOS-WSL and the CLI runs natively), Linux without systemd, managed container platforms (Kubernetes, Fly, Cloud Run), scheduling or bin-packing (placement is declared, not computed), modelling or generating container networks, and being a CI system for projects.
-- Git is the authority: only committed revisions of the sources are deployed, and only what is built from a Nix flake (prebuilt images are pinned and fetched through Nix).
-- Every activation is verified and automatically reversible, including network-breaking ones; rollbacks are releases: audited, gated, verified.
-- Processes are spawned with argv arrays, never through shell strings; actions are typed, deny by default, each with a timeout and cancellation, and locks release on cancel.
-- No passwords: the agent runs as root and drops privileges per unit; nothing pipes to sudo.
-- Small footprint: one binary, SQLite, a Nix library; Jacquard's flake takes only nixpkgs and crane, the deployments repo depends on Jacquard, and Jacquard and app projects depend on nothing of the user's.
-- Destinations are NixOS, NixOS-WSL, nix-darwin and standalone Nix on any systemd Linux or macOS: apps need only Nix, an init system Jacquard can drive (systemd or launchd) and the agent, not NixOS. NixOS, NixOS-WSL and nix-darwin deploy their full system; other systemd Linux machines (Ubuntu, Debian, Raspberry Pi OS, Ubuntu-on-WSL, a VPS) and macOS with Nix only get a home unit (system-manager later); macOS runs native apps only.
 - Workspace lints deny unsafe code and warn on unwrap and printing
-- MSRV 1.89, which rusqlite 0.43 fits
 - Jacquard's Nix checks need `nix`; a machine without Nix skips them
+- Jacquard becomes an app manifest for Nix, deployed through Clan; everything else is deleted
+- Every fact has exactly one owner: the app's project owns how it's built (packages) and how it runs (its manifest); the operator, through Clan, owns machines, placement, secrets' values, networking and deploys; Jacquard owns the manifest's schema and validation, rendering a manifest for a target, and port allocation. Nobody reaches into another owner's internals; the manifest is versioned and validated.
+- Out of scope: machines, placement, deploys, rollbacks, secrets storage and networking (Clan's); containers, compose files and prebuilt images; managing databases (apps set up their own); scheduling or bin-packing (placement is declared); being a CI system for projects.
+- Processes are spawned with argv arrays, never through shell strings, each with a timeout.
+- Small footprint: a Nix library and one small binary (check, dev); Jacquard's flake takes only nixpkgs and crane, and an app project needs nothing of Jacquard's to publish a manifest.
+- Apps run as systemd services on the NixOS machines Clan manages; `jacquard dev` runs them on any Linux or macOS machine with Nix. A manifest's platforms say which operating systems the app is built for.
+- MSRV 1.89 (let-chains)
 
 The rest of the design (every area's claims, the decisions behind them, the roadmap) is in tend: its MCP server, or `tend design`.

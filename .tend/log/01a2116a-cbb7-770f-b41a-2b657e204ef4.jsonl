@@ -1,0 +1,2 @@
+{"batch":"01a2116a-cbb7-770f-b41a-2b657e204ef4","after":"01a21163-ddb0-76c0-b798-54915e87df44","author":"user","at":1795588541367,"message":"Licensed MIT"}
+{"op":"doc.set","path":"extends.toml","text":"baseline = \"vg-paradigms\"\nrev = \"53ea5d9\"\nrelease = \"2026.11.23\"\nprofiles = [\"rust\"]\nmodules = []\ncontributions = \"open\"\n\n[license]\ncombo = \"mit\"\n"}

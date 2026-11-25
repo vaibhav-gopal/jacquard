@@ -1,8 +1,9 @@
 baseline = "vg-paradigms"
-rev = "df01ada"
-release = "2026.10.24"
+rev = "53ea5d9"
+release = "2026.11.23"
 profiles = ["rust"]
 modules = []
+contributions = "open"
 
 [license]
-combo = "library"
+combo = "mit"
