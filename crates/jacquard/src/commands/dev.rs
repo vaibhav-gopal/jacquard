@@ -1,6 +1,7 @@
 //! `jacquard dev [app]`: run a project's manifest locally (DESIGN.md §4.2).
 //!
-//! The binary picks free loopback ports and the `./.jacquard` directories;
+//! The binary picks free loopback ports and the `./.jacquard` directories
+//! (state, cache, secrets);
 //! `nix/lib`'s dev renderer resolves everything else (argv, env, routes).
 //! Then it builds what the processes need, starts them in `after` order,
 //! prints each route's URL and waits. When one process exits, the rest are
@@ -11,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
 use std::thread;
 use std::time::Duration;
@@ -65,6 +66,27 @@ struct Process {
     env: BTreeMap<String, String>,
     schedule: Option<String>,
     build: Vec<String>,
+}
+
+/// An app's local directories under `<project>/.jacquard`: `{state}`,
+/// `{cache}` (kept between runs, like the machine's CacheDirectory) and the
+/// dev secrets (shared by the project's apps).
+#[derive(Debug, PartialEq)]
+struct Dirs {
+    state: PathBuf,
+    cache: PathBuf,
+    secrets: PathBuf,
+}
+
+impl Dirs {
+    fn of(project: &Path, app: &str) -> Self {
+        let root = project.join(".jacquard");
+        Self {
+            state: root.join("state").join(app),
+            cache: root.join("cache").join(app),
+            secrets: root.join("secrets"),
+        }
+    }
 }
 
 /// `name=url` pairs.
@@ -128,10 +150,13 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     };
     let info: Info = nix.eval_json(&eval("info", &app)).map_err(detail)?;
 
-    let root = dir.join(".jacquard");
-    let state = root.join("state").join(&app);
-    let secrets = root.join("secrets");
+    let Dirs {
+        state,
+        cache,
+        secrets,
+    } = Dirs::of(&dir, &app);
     fs::create_dir_all(&state)?;
+    fs::create_dir_all(&cache)?;
     let missing: Vec<&String> = info
         .secrets
         .iter()
@@ -149,6 +174,7 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     let json = serde_json::json!({
         "ports": ports,
         "stateDir": state.display().to_string(),
+        "cacheDir": cache.display().to_string(),
         "secretsDir": secrets.display().to_string(),
         "bindings": bindings(&args.with)?,
     });
@@ -244,6 +270,20 @@ mod tests {
         assert_eq!(b["search"], "http://localhost:7700");
         assert!(bindings(&["nope".into()]).is_err());
         assert!(bindings(&["=x".into()]).is_err());
+    }
+
+    #[test]
+    fn dirs_per_app() {
+        let d = Dirs::of(Path::new("proj"), "hello");
+        let root = Path::new("proj").join(".jacquard");
+        assert_eq!(
+            d,
+            Dirs {
+                state: root.join("state").join("hello"),
+                cache: root.join("cache").join("hello"),
+                secrets: root.join("secrets"),
+            }
+        );
     }
 
     #[test]

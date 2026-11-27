@@ -77,9 +77,13 @@ let
   procsOf = m: if isAttrs (m.processes or null) then m.processes else { };
 
   # Every placeholder a process may use, mapped to its value in `ctx`.
-  # `ctx` = { app; machine; host; stateDir; port = "<proc>.<endpoint>" → int;
+  # `ctx` = { app; machine; host; stateDir; cacheDir;
+  #           port = "<proc>.<endpoint>" → int;
   #           secretPath = need → path; needUrl = need → url;
   #           routeUrl = route → url; routePrefix = route → prefix; }
+  # `{cache}` is every app's: a directory that outlives restarts and
+  # deploys but is never backed up (re-downloadable data), unlike `{state}`,
+  # which only a stateful manifest has.
   # `{needs.<n>.value}` maps to { secret = n; }: a marker the renderer turns
   # into a wrapper that reads the file at process start. A value may also be
   # a list of strings and markers.
@@ -118,6 +122,7 @@ let
     {
       "app.name" = ctx.app;
       "machine.name" = ctx.machine;
+      cache = ctx.cacheDir;
     }
     # Declared parameters: the placement's value, else the default.
     // lib.mapAttrs' (
@@ -184,6 +189,7 @@ let
     machine = "";
     host = "";
     stateDir = "";
+    cacheDir = "";
     port = _: 0;
     secretPath = _: "";
     needUrl = _: "";

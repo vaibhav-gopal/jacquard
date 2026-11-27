@@ -6,7 +6,8 @@
 # turns these into the machine's NixOS configuration.
 #
 # Each process is a hardened service with a dynamic user, its state under
-# StateDirectory, secrets through LoadCredential, loopback-only binds.
+# StateDirectory, its cache under CacheDirectory, secrets through
+# LoadCredential, loopback-only binds.
 #
 # tend: Jacquard / Nix library / Renderers / systemd
 {
@@ -79,13 +80,16 @@ in
       user = "jacquard-${app}";
       hasState = (m.state or null) != null;
       stateDir = "/var/lib/jacquard/${app}";
+      # CacheDirectory=: kept across restarts and deploys, never backed up
+      # (with DynamicUser it lives under /var/cache/private, like state).
+      cacheDir = "/var/cache/jacquard/${app}";
       procNames = manifest.startOrder m;
       unitOf = pn: "${unitBase app pn}.service";
       ctxFor =
         pn:
         inst.ctx
         // {
-          inherit stateDir;
+          inherit stateDir cacheDir;
           host = "127.0.0.1";
           # Where LoadCredential= puts the secret (%d).
           secretPath = n: "/run/credentials/${unitOf pn}/${n}";
@@ -146,6 +150,10 @@ in
           "StateDirectoryMode=0700"
           "WorkingDirectory=${stateDir}"
         ]
+        ++ [
+          "CacheDirectory=jacquard/${app}"
+          "CacheDirectoryMode=0700"
+        ]
         ++ credentials
         ++ hardening
         # Loopback-only by construction (processes bind {listen.*.host} =
@@ -199,7 +207,10 @@ in
               "--property=User=${user}"
             ]
             ++ optional hasState "--property=StateDirectory=jacquard/${app}"
-            ++ [ "--" ];
+            ++ [
+              "--property=CacheDirectory=jacquard/${app}"
+              "--"
+            ];
           }
         ) procNames
       );

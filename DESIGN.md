@@ -90,7 +90,8 @@ resolved when the app is rendered for a target:
 | Placeholder | Value |
 |-------------|-------|
 | `{listen.<e>.port}`, `.host`, `.addr` | The endpoint's assigned port, bind host, and `host:port`. |
-| `{state}` | The app's state directory. |
+| `{state}` | The app's state directory (a stateful manifest's only). |
+| `{cache}` | The app's cache directory, every app's: it survives restarts and deploys but is never backed up, for data the app can download again (package caches). systemd: `CacheDirectory=` (`/var/cache/jacquard/<app>`); dev: `./.jacquard/cache/<app>`. |
 | `{needs.<n>.path}` | Path of a secret's file. |
 | `{needs.<n>.value}` | A secret's value: env only (a wrapper reads it at start, so it never reaches the Nix store or argv). |
 | `{needs.<n>.url}` | Another app's route URL. |
@@ -116,7 +117,7 @@ paths, route URLs), and produces what runs it.
 ### 4.1 systemd
 
 One hardened service per process (`jacquard-app-<app>-<process>`): a dynamic
-user, `StateDirectory`, `ProtectSystem=strict`, `PrivateDevices`,
+user, `StateDirectory`, `CacheDirectory`, `ProtectSystem=strict`, `PrivateDevices`,
 `PrivateTmp`, `NoNewPrivileges`, a system-call filter, and binds limited to
 the process's assigned ports on 127.0.0.1. A scheduled process is a oneshot
 service with a timer. Secrets reach the unit with `LoadCredential` from where
@@ -127,7 +128,7 @@ units to start, the health checks and their grace, the routes.
 ### 4.2 dev
 
 `jacquard dev [app]` runs a manifest on the developer's machine: free
-loopback ports, `./.jacquard/state/<app>`, dev secrets from
+loopback ports, `./.jacquard/state/<app>` and `./.jacquard/cache/<app>`, dev secrets from
 `./.jacquard/secrets/`, other apps bound with `--with need=url`. The binary
 only picks ports and directories and spawns processes; the dev renderer
 resolves everything else. One manifest, rendered for another target.
@@ -176,6 +177,7 @@ On each machine, an instance's NixOS module maps the manifest:
 | processes | the systemd renderer's units in `systemd.units`, started by `multi-user.target` (timers by `timers.target`) |
 | `needs.<n>.type = "secret"` | a vars generator `jacquard-<app>_<n>` (`_` is in no app or need name, so two apps' generators can't meet) with one hidden prompt; the unit loads its file with `LoadCredential`, and a new value restarts the app's services but not its scheduled jobs |
 | `state.backup = true` | `clan.core.state.jacquard-<app>` (`/var/lib/private/jacquard/<app>`, where a dynamic user's state lives) |
+| `{cache}` | the units' `CacheDirectory` (`/var/cache/private/jacquard/<app>`), never in `clan.core.state`, so backups skip it |
 | routes | the `endpoints.hosts` export (Clan's certificates and DNS); `{route.<r>.url}` is `https://<host>`, or the loopback address without one |
 | ports | `allocatePorts` over every Jacquard app on the machine |
 

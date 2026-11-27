@@ -30,6 +30,8 @@ in
       # "<proc>.<endpoint>" → port
       ports,
       stateDir,
+      # {cache}: ./.jacquard/cache/<app>, beside the state.
+      cacheDir,
       secretsDir,
       # need → URL (`--with need=url`)
       bindings ? { },
@@ -44,7 +46,12 @@ in
         in
         port "${builtins.elemAt parts 0}.${builtins.elemAt parts 1}";
       ctx = {
-        inherit app stateDir port;
+        inherit
+          app
+          stateDir
+          cacheDir
+          port
+          ;
         machine = "dev";
         host = "127.0.0.1";
         secretPath = n: "${secretsDir}/${n}";

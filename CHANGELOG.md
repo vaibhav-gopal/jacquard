@@ -17,6 +17,11 @@ networking are Clan's.
 - Port allocation, now a pure Nix function (`jacquard.lib.allocatePorts`),
   optionally pinned by a lock.
 
+**Added**
+- `{cache}`: every app's cache directory, kept across restarts and deploys
+  but never backed up (systemd `CacheDirectory=`, `./.jacquard/cache/<app>`
+  under `jacquard dev`).
+
 **Removed**
 - The controller, the agent and their NixOS modules; activation, the
   connectivity guard and `jacquard deploy`; `jacquard drift`, `place`,

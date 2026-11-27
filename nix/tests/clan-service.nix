@@ -521,6 +521,39 @@ let
       expected = { };
     };
 
+    # {cache}: the unit's CacheDirectory, kept across deploys and left out of
+    # clan.core.state, so a backed-up app's backups skip it.
+    clanCacheNotBackedUp = {
+      expr =
+        let
+          cfg = machine [
+            (place {
+              service = jacquardLib.mkClanService {
+                flake = helloFlake // {
+                  jacquardApps.hello = lib.recursiveUpdate helloFlake.jacquardApps.hello {
+                    processes.web.env.XDG_CACHE_HOME = "{cache}";
+                    state.backup = true;
+                  };
+                };
+                app = "hello";
+              };
+              instanceName = "hello";
+            })
+          ];
+          unit = unitText cfg "jacquard-app-hello-web.service";
+        in
+        {
+          env = hasLine ''Environment="XDG_CACHE_HOME=/var/cache/jacquard/hello"'' unit;
+          dir = hasLine "CacheDirectory=jacquard/hello" unit;
+          state = cfg.clan.core.state;
+        };
+      expected = {
+        env = true;
+        dir = true;
+        state.jacquard-hello.folders = [ "/var/lib/private/jacquard/hello" ];
+      };
+    };
+
     # Routes: exported as endpoints.hosts, and published on the machine.
     clanExports = {
       expr = hello.exports;

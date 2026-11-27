@@ -11,6 +11,8 @@
 #                               prompt; the unit loads its file through
 #                               LoadCredential
 #   state.backup = true         clan.core.state.jacquard-<app>
+#   {cache}                     the units' CacheDirectory, never in
+#                               clan.core.state (backups skip it)
 #   routes                      the `endpoints.hosts` export (Clan's
 #                               certificates and DNS), from the hostnames
 #                               the operator sets per placement
@@ -33,9 +35,7 @@
 # One instance of an app per machine: units, state and secrets are named
 # after the app, not the instance.
 #
-# Its own design node, Jacquard / Nix library / Clan service, is proposed;
-# until it's accepted the file is tagged to the library.
-# tend: Jacquard / Nix library
+# tend: Jacquard / Nix library / Clan service
 {
   lib,
   manifest,
@@ -361,7 +361,8 @@ let
 
                   # With DynamicUser, StateDirectory= keeps the data under
                   # /var/lib/private (/var/lib/jacquard/<app> is a symlink
-                  # to it), so that's what is backed up.
+                  # to it), so that's what is backed up. {cache}
+                  # (/var/cache/private/jacquard/<app>) never is.
                   clan.core.state = optionalAttrs backup {
                     "jacquard-${app}".folders = [ "/var/lib/private/jacquard/${app}" ];
                   };

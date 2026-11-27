@@ -72,7 +72,13 @@ let
     packages = helloPackages;
     ports."web.http" = 5000;
     stateDir = "/tmp/state";
+    cacheDir = "/tmp/cache";
     secretsDir = "/tmp/secrets";
+  };
+
+  # hello keeping a download cache in {cache} (Alfred's XDG_CACHE_HOME).
+  cachingHello = lib.recursiveUpdate helloManifest {
+    processes.web.env.XDG_CACHE_HOME = "{cache}";
   };
 
   # Manifest schema errors.
@@ -186,6 +192,18 @@ let
       expr = errorsOf (edit {
         params.MODE.default = "a";
         processes.p.env.MODE = "{param.MODE}";
+      });
+      expected = [ ];
+    };
+    # {cache} is every app's, stateful or not.
+    cacheWithoutState = {
+      expr = errorsOf (edit {
+        processes.p.env.XDG_CACHE_HOME = "{cache}";
+        processes.p.health.command = [
+          "test"
+          "-d"
+          "{cache}"
+        ];
       });
       expected = [ ];
     };
@@ -381,6 +399,39 @@ let
       );
       expected = true;
     };
+    # {cache}: a CacheDirectory (kept across restarts and deploys, not
+    # state), also for command probes, which run as the app's user.
+    systemdCache =
+      let
+        r = renderHello {
+          appManifest = cachingHello // {
+            processes.web = cachingHello.processes.web // {
+              health.command = [
+                "test"
+                "-d"
+                "{cache}"
+              ];
+            };
+          };
+        };
+        unit = r.units."jacquard-app-hello-web.service";
+      in
+      {
+        expr = {
+          env = hasLine ''Environment="XDG_CACHE_HOME=/var/cache/jacquard/hello"'' unit;
+          dir = hasLine "CacheDirectory=jacquard/hello" unit;
+          mode = hasLine "CacheDirectoryMode=0700" unit;
+          probe = lib.elem "--property=CacheDirectory=jacquard/hello" (builtins.head r.meta.probes);
+          checked = lib.last (builtins.head r.meta.probes);
+        };
+        expected = {
+          env = true;
+          dir = true;
+          mode = true;
+          probe = true;
+          checked = "/var/cache/jacquard/hello";
+        };
+      };
     systemdSchedule = {
       expr =
         let
@@ -441,6 +492,22 @@ let
         routes.web = "http://127.0.0.1:5000";
       };
     };
+    devCache = {
+      expr =
+        (builtins.head
+          (jacquardLib.renderDev {
+            inherit pkgs;
+            app = "hello";
+            appManifest = cachingHello;
+            packages = helloPackages;
+            ports."web.http" = 5000;
+            stateDir = "/tmp/state";
+            cacheDir = "/tmp/cache";
+            secretsDir = "/tmp/secrets";
+          }).processes
+        ).env.XDG_CACHE_HOME;
+      expected = "/tmp/cache";
+    };
     devNeedsBindings = {
       expr = fails (
         jacquardLib.renderDev {
@@ -457,6 +524,7 @@ let
           packages = helloPackages;
           ports."web.http" = 5000;
           stateDir = "/tmp/state";
+          cacheDir = "/tmp/cache";
           secretsDir = "/tmp/secrets";
         }
       ).processes;
