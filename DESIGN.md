@@ -70,7 +70,10 @@ jacquardApps.hello = {
   or have health), and `after` (processes of the same app to start first).
 - **needs.<n>**: `{ type = "secret"; }` (a file the operator provides) or
   `{ type = "app"; app; endpoint; }` (another app's route). Apps carry their
-  own database setup: there is no database need.
+  own database setup: there is no database need. Either may say
+  `optional = true`: a placement may then leave it unbound, and its
+  placeholders are empty strings (the app decides what an empty one means).
+  A required need is always bound, or rendering fails.
 - **state**: `null` (stateless) or an attribute set, optionally
   `{ backup = true; }`. A stateful app gets one private directory.
 - **routes.<r>**: `endpoint = "<process>.<endpoint>"` (an http endpoint),
@@ -90,7 +93,8 @@ resolved when the app is rendered for a target:
 | Placeholder | Value |
 |-------------|-------|
 | `{listen.<e>.port}`, `.host`, `.addr` | The endpoint's assigned port, bind host, and `host:port`. |
-| `{state}` | The app's state directory. |
+| `{state}` | The app's state directory (a stateful manifest's only). |
+| `{cache}` | The app's cache directory, every app's: it survives restarts and deploys but is never backed up, for data the app can download again (package caches). systemd: `CacheDirectory=` (`/var/cache/jacquard/<app>`); dev: `./.jacquard/cache/<app>`. |
 | `{needs.<n>.path}` | Path of a secret's file. |
 | `{needs.<n>.value}` | A secret's value: env only (a wrapper reads it at start, so it never reaches the Nix store or argv). |
 | `{needs.<n>.url}` | Another app's route URL. |
@@ -116,7 +120,7 @@ paths, route URLs), and produces what runs it.
 ### 4.1 systemd
 
 One hardened service per process (`jacquard-app-<app>-<process>`): a dynamic
-user, `StateDirectory`, `ProtectSystem=strict`, `PrivateDevices`,
+user, `StateDirectory`, `CacheDirectory`, `ProtectSystem=strict`, `PrivateDevices`,
 `PrivateTmp`, `NoNewPrivileges`, a system-call filter, and binds limited to
 the process's assigned ports on 127.0.0.1. A scheduled process is a oneshot
 service with a timer. Secrets reach the unit with `LoadCredential` from where
@@ -127,8 +131,10 @@ units to start, the health checks and their grace, the routes.
 ### 4.2 dev
 
 `jacquard dev [app]` runs a manifest on the developer's machine: free
-loopback ports, `./.jacquard/state/<app>`, dev secrets from
-`./.jacquard/secrets/`, other apps bound with `--with need=url`. The binary
+loopback ports, `./.jacquard/state/<app>` and `./.jacquard/cache/<app>`, dev secrets from
+`./.jacquard/secrets/`, other apps bound with `--with need=url`. An optional
+secret without a file, or an optional app need without `--with`, is left
+empty. The binary
 only picks ports and directories and spawns processes; the dev renderer
 resolves everything else. One manifest, rendered for another target.
 
@@ -166,7 +172,8 @@ manifest, so a name the manifest doesn't declare is an error:
 |---------|------------------------|
 | `routes.<r>.host` | The hostname a route is served at (unset: loopback only). |
 | `ports."<proc>.<endpoint>"` | A port pin, instead of an allocated port: 1024 or above, since the app's dynamic user has no capabilities (a lower one fails evaluation). |
-| `needs.<n>.url` | Another app's route URL, for each `type = "app"` need. Unset: that app's route on the same machine, read from its placement (`jacquard.apps.<app>.routes.<r>.url`), so a renumbered port is followed; an evaluation error if it isn't placed there. A loopback URL typed here needs a port pin on its target. |
+| `needs.<n>.url` | Another app's route URL, for each `type = "app"` need. Unset: that app's route on the same machine, read from its placement (`jacquard.apps.<app>.routes.<r>.url`), so a renumbered port is followed; if it isn't placed there, an evaluation error (an optional need is left empty instead). A loopback URL typed here needs a port pin on its target. |
+| `needs.<n>.enable` | For each optional secret need: whether this placement provides it (default `true`, so leaving one out is a choice). Off: no vars generator, no credential, empty placeholders. |
 | `params.<n>` | The manifest's parameters (default: the manifest's default). |
 
 On each machine, an instance's NixOS module maps the manifest:
@@ -176,6 +183,7 @@ On each machine, an instance's NixOS module maps the manifest:
 | processes | the systemd renderer's units in `systemd.units`, started by `multi-user.target` (timers by `timers.target`) |
 | `needs.<n>.type = "secret"` | a vars generator `jacquard-<app>_<n>` (`_` is in no app or need name, so two apps' generators can't meet) with one hidden prompt; the unit loads its file with `LoadCredential`, and a new value restarts the app's services but not its scheduled jobs |
 | `state.backup = true` | `clan.core.state.jacquard-<app>` (`/var/lib/private/jacquard/<app>`, where a dynamic user's state lives) |
+| `{cache}` | the units' `CacheDirectory` (`/var/cache/private/jacquard/<app>`), never in `clan.core.state`, so backups skip it |
 | routes | the `endpoints.hosts` export (Clan's certificates and DNS); `{route.<r>.url}` is `https://<host>`, or the loopback address without one |
 | ports | `allocatePorts` over every Jacquard app on the machine |
 
@@ -194,9 +202,23 @@ a URL (and a loopback one then needs a pin on its target).
 **Serving routes.** The export gives a route a name and a certificate;
 nothing in Jacquard proxies to it. Each machine publishes its apps' routes as
 `jacquard.apps.<app>.routes.<r>` (`host`, `address`, `url`, `prefix`,
-`websockets`) for a proxy module to read. A Clan service with a
-`tailscale serve` role is planned for that, and an optional `port` on Clan's
-endpoint exports is a question for Clan.
+`websockets`) for a proxy module to read. A tailscale Clan service with a
+serve role (vg-dotfiles', written for clan-community) serves a machine's
+loopback ports on the tailnet from its own settings, and an optional `port`
+on Clan's endpoint exports is a question for Clan.
+
+**What reaches a route.** Every endpoint binds `127.0.0.1` through
+`{listen.<e>.host}` (systemd limits which ports a service binds, not the
+address), so a route is reachable from the machine itself and through
+whatever ingress the operator puts in front of it. A manifest doesn't
+restrict that: exposure is placement's, and Jacquard never sees the
+ingress's configuration, so a check could only pretend. Apps that trust
+the tailnet (Alfred believes a loopback peer's `Tailscale-User-Login`)
+therefore rely on a rule for every ingress: it deletes client-sent
+`Tailscale-User-*` headers and sets them from WhoIs of the peer, as
+`tailscale serve` does, or it doesn't front such an app. Nothing in
+Jacquard forwards raw TCP: routes need an http endpoint, and a tcp
+endpoint stays on loopback.
 
 **Limits.** An app is placed at most once per machine (its units, state and
 secrets are named after the app; a second instance conflicts on

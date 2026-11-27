@@ -111,6 +111,7 @@ inventory to place.
 | `needs.<n>.type = "secret"` | A Clan vars generator with one prompt; the unit loads the file. |
 | `needs.<n>.type = "app"` | A setting: the other app's URL. |
 | `state.backup = true` | The state directory in `clan.core.state`, so Clan's backups take it. |
+| `{cache}` | A cache directory (`/var/cache/jacquard/<app>`) that survives restarts and deploys but isn't backed up. |
 | `routes` | The hostnames you set, exported as `endpoints.hosts`. |
 | `listen` | A loopback port, allocated across every Jacquard app on the machine (pin one with `settings.ports`). |
 | `params` | Settings, defaulting to the manifest's values. |
@@ -123,6 +124,7 @@ settings = {
   routes.<route>.host = "app.example.org";       # unset: the route stays on loopback
   ports."<process>.<endpoint>" = 41500;          # pin a port (1024 or above) instead of allocating one
   needs.<need>.url = "https://other.example.org"; # unset: the app placed on this machine
+  needs.<need>.enable = false;                   # an optional secret this placement doesn't provide
   params.<param> = "value";                      # defaults to the manifest's
 };
 ```
@@ -157,7 +159,7 @@ details.
 | `jacquard.lib.mkClanService` | A manifest as a Clan service. |
 | `jacquard.lib.checkApps`, `validateManifest` | Validate manifests: schema, placeholders, needs, endpoints, routes. |
 | `jacquard check [path]` | The same check from the command line, for a project's CI. |
-| `jacquard dev [app]` | Run an app locally from its manifest, with free ports, a local state directory and dev secrets from `./.jacquard/secrets/`. |
+| `jacquard dev [app]` | Run an app locally from its manifest, with free ports, local state and cache directories and dev secrets from `./.jacquard/secrets/`. |
 | `jacquard.lib.renderers.systemd` | Render an app as hardened systemd units with health probes. |
 | `jacquard.lib.allocatePorts` | Give each endpoint on a machine a loopback port (pure Nix): deterministic for the same apps, but placing another app can renumber unpinned ones. |
 

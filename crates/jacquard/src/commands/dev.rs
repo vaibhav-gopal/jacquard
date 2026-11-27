@@ -1,6 +1,7 @@
 //! `jacquard dev [app]`: run a project's manifest locally (DESIGN.md §4.2).
 //!
-//! The binary picks free loopback ports and the `./.jacquard` directories;
+//! The binary picks free loopback ports and the `./.jacquard` directories
+//! (state, cache, secrets);
 //! `nix/lib`'s dev renderer resolves everything else (argv, env, routes).
 //! Then it builds what the processes need, starts them in `after` order,
 //! prints each route's URL and waits. When one process exits, the rest are
@@ -11,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
 use std::thread;
 use std::time::Duration;
@@ -47,9 +48,18 @@ pub(crate) struct DevArgs {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Info {
     endpoints: Vec<String>,
+    /// Required secrets: each needs its file.
     secrets: Vec<String>,
+    /// Optional secrets: left empty without a file.
+    optional_secrets: Vec<String>,
+}
+
+/// The secrets in `names` that `has_file` says have no file.
+fn without_file(names: &[String], has_file: impl Fn(&str) -> bool) -> Vec<&String> {
+    names.iter().filter(|s| !has_file(s)).collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +75,27 @@ struct Process {
     env: BTreeMap<String, String>,
     schedule: Option<String>,
     build: Vec<String>,
+}
+
+/// An app's local directories under `<project>/.jacquard`: `{state}`,
+/// `{cache}` (kept between runs, like the machine's CacheDirectory) and the
+/// dev secrets (shared by the project's apps).
+#[derive(Debug, PartialEq)]
+struct Dirs {
+    state: PathBuf,
+    cache: PathBuf,
+    secrets: PathBuf,
+}
+
+impl Dirs {
+    fn of(project: &Path, app: &str) -> Self {
+        let root = project.join(".jacquard");
+        Self {
+            state: root.join("state").join(app),
+            cache: root.join("cache").join(app),
+            secrets: root.join("secrets"),
+        }
+    }
 }
 
 /// `name=url` pairs.
@@ -128,15 +159,22 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     };
     let info: Info = nix.eval_json(&eval("info", &app)).map_err(detail)?;
 
-    let root = dir.join(".jacquard");
-    let state = root.join("state").join(&app);
-    let secrets = root.join("secrets");
+    let Dirs {
+        state,
+        cache,
+        secrets,
+    } = Dirs::of(&dir, &app);
     fs::create_dir_all(&state)?;
-    let missing: Vec<&String> = info
-        .secrets
-        .iter()
-        .filter(|s| !secrets.join(s).is_file())
-        .collect();
+    fs::create_dir_all(&cache)?;
+    let has_file = |s: &str| secrets.join(s).is_file();
+    let missing = without_file(&info.secrets, has_file);
+    let unbound = without_file(&info.optional_secrets, has_file);
+    for s in &unbound {
+        println!(
+            "{app}: optional secret `{s}` has no file in {}; left empty",
+            secrets.display()
+        );
+    }
     if !missing.is_empty() {
         let list: Vec<String> = missing
             .iter()
@@ -149,8 +187,10 @@ pub(crate) fn run(args: &DevArgs) -> Result<ExitCode> {
     let json = serde_json::json!({
         "ports": ports,
         "stateDir": state.display().to_string(),
+        "cacheDir": cache.display().to_string(),
         "secretsDir": secrets.display().to_string(),
         "bindings": bindings(&args.with)?,
+        "unbound": unbound,
     });
     let rendered: Rendered = nix
         .eval_json(&eval("render", &app).env("JACQUARD_EVAL_ARGS", json.to_string()))
@@ -244,6 +284,31 @@ mod tests {
         assert_eq!(b["search"], "http://localhost:7700");
         assert!(bindings(&["nope".into()]).is_err());
         assert!(bindings(&["=x".into()]).is_err());
+    }
+
+    #[test]
+    fn dirs_per_app() {
+        let d = Dirs::of(Path::new("proj"), "hello");
+        let root = Path::new("proj").join(".jacquard");
+        assert_eq!(
+            d,
+            Dirs {
+                state: root.join("state").join("hello"),
+                cache: root.join("cache").join("hello"),
+                secrets: root.join("secrets"),
+            }
+        );
+    }
+
+    #[test]
+    fn optional_secrets_without_a_file_are_unbound() {
+        let info: Info = serde_json::from_value(serde_json::json!({
+            "endpoints": [], "secrets": ["key"], "optionalSecrets": ["owner", "extra"], "apps": []
+        }))
+        .unwrap();
+        let has = |s: &str| s == "owner";
+        assert_eq!(without_file(&info.optional_secrets, has), ["extra"]);
+        assert_eq!(without_file(&info.secrets, has), ["key"]);
     }
 
     #[test]

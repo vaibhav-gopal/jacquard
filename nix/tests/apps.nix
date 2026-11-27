@@ -72,7 +72,13 @@ let
     packages = helloPackages;
     ports."web.http" = 5000;
     stateDir = "/tmp/state";
+    cacheDir = "/tmp/cache";
     secretsDir = "/tmp/secrets";
+  };
+
+  # hello keeping a download cache in {cache} (Alfred's XDG_CACHE_HOME).
+  cachingHello = lib.recursiveUpdate helloManifest {
+    processes.web.env.XDG_CACHE_HOME = "{cache}";
   };
 
   # Manifest schema errors.
@@ -178,6 +184,45 @@ let
       });
       expected = [ ];
     };
+    optionalNeeds = {
+      expr = errorsOf (edit {
+        needs.key = {
+          type = "secret";
+          optional = true;
+        };
+        needs.search = {
+          type = "app";
+          app = "search";
+          endpoint = "api";
+          optional = false;
+        };
+        processes.p.env.KEY = "{needs.key.value}";
+      });
+      expected = [ ];
+    };
+    optionalIsABool = {
+      expr = rejects "needs.key.optional: expected a boolean" (edit {
+        needs.key = {
+          type = "secret";
+          optional = "yes";
+        };
+      });
+      expected = true;
+    };
+    # Optional or not, a secret's value stays out of argv.
+    optionalSecretValueOnlyInEnv = {
+      expr = rejects "use {needs.key.path} in commands" (edit {
+        needs.key = {
+          type = "secret";
+          optional = true;
+        };
+        processes.p.command = [
+          "x"
+          "{needs.key.value}"
+        ];
+      });
+      expected = true;
+    };
     routeNeedsAnHttpEndpoint = {
       expr = rejects "routes.web.endpoint" (edit { routes.web.endpoint = "p.nope"; });
       expected = true;
@@ -186,6 +231,18 @@ let
       expr = errorsOf (edit {
         params.MODE.default = "a";
         processes.p.env.MODE = "{param.MODE}";
+      });
+      expected = [ ];
+    };
+    # {cache} is every app's, stateful or not.
+    cacheWithoutState = {
+      expr = errorsOf (edit {
+        processes.p.env.XDG_CACHE_HOME = "{cache}";
+        processes.p.health.command = [
+          "test"
+          "-d"
+          "{cache}"
+        ];
       });
       expected = [ ];
     };
@@ -381,6 +438,39 @@ let
       );
       expected = true;
     };
+    # {cache}: a CacheDirectory (kept across restarts and deploys, not
+    # state), also for command probes, which run as the app's user.
+    systemdCache =
+      let
+        r = renderHello {
+          appManifest = cachingHello // {
+            processes.web = cachingHello.processes.web // {
+              health.command = [
+                "test"
+                "-d"
+                "{cache}"
+              ];
+            };
+          };
+        };
+        unit = r.units."jacquard-app-hello-web.service";
+      in
+      {
+        expr = {
+          env = hasLine ''Environment="XDG_CACHE_HOME=/var/cache/jacquard/hello"'' unit;
+          dir = hasLine "CacheDirectory=jacquard/hello" unit;
+          mode = hasLine "CacheDirectoryMode=0700" unit;
+          probe = lib.elem "--property=CacheDirectory=jacquard/hello" (builtins.head r.meta.probes);
+          checked = lib.last (builtins.head r.meta.probes);
+        };
+        expected = {
+          env = true;
+          dir = true;
+          mode = true;
+          probe = true;
+          checked = "/var/cache/jacquard/hello";
+        };
+      };
     systemdSchedule = {
       expr =
         let
@@ -418,9 +508,75 @@ let
       expected = {
         endpoints = [ "web.http" ];
         secrets = [ "greeting" ];
+        optionalSecrets = [ ];
         apps = [ ];
       };
     };
+    # Optional needs: a secret the binary found no file for, and an app
+    # need without --with, are empty; bound ones resolve as usual.
+    devOptionalNeeds =
+      let
+        m = lib.recursiveUpdate helloManifest {
+          needs.greeting.optional = true;
+          needs.search = {
+            type = "app";
+            app = "search";
+            endpoint = "api";
+            optional = true;
+          };
+          processes.web.env = {
+            SEARCH = "{needs.search.url}";
+            GREETING = "{needs.greeting.value}";
+          };
+        };
+        render =
+          args:
+          (builtins.head
+            (jacquardLib.renderDev (
+              {
+                inherit pkgs;
+                app = "hello";
+                appManifest = m;
+                packages = helloPackages;
+                ports."web.http" = 5000;
+                stateDir = "/tmp/state";
+                cacheDir = "/tmp/cache";
+                secretsDir = "/tmp/secrets";
+              }
+              // args
+            )).processes
+          );
+        unbound = render { unbound = [ "greeting" ]; };
+        bound = render { bindings.search = "http://127.0.0.1:7700"; };
+      in
+      {
+        expr = {
+          info = (jacquardLib.devInfo "hello" m).optionalSecrets;
+          unbound = {
+            inherit (unbound.env) HELLO_GREETING_FILE GREETING SEARCH;
+            wrapped = lib.any (lib.hasInfix "jacquard-dev-hello-web-env") unbound.argv;
+          };
+          bound = {
+            inherit (bound.env) HELLO_GREETING_FILE SEARCH;
+            # The value is read at start, through the wrapper.
+            wrapped = lib.any (lib.hasInfix "jacquard-dev-hello-web-env") bound.argv;
+          };
+        };
+        expected = {
+          info = [ "greeting" ];
+          unbound = {
+            HELLO_GREETING_FILE = "";
+            GREETING = "";
+            SEARCH = "";
+            wrapped = false;
+          };
+          bound = {
+            HELLO_GREETING_FILE = "/tmp/secrets/greeting";
+            SEARCH = "http://127.0.0.1:7700";
+            wrapped = true;
+          };
+        };
+      };
     devRender = {
       expr =
         let
@@ -441,6 +597,22 @@ let
         routes.web = "http://127.0.0.1:5000";
       };
     };
+    devCache = {
+      expr =
+        (builtins.head
+          (jacquardLib.renderDev {
+            inherit pkgs;
+            app = "hello";
+            appManifest = cachingHello;
+            packages = helloPackages;
+            ports."web.http" = 5000;
+            stateDir = "/tmp/state";
+            cacheDir = "/tmp/cache";
+            secretsDir = "/tmp/secrets";
+          }).processes
+        ).env.XDG_CACHE_HOME;
+      expected = "/tmp/cache";
+    };
     devNeedsBindings = {
       expr = fails (
         jacquardLib.renderDev {
@@ -457,6 +629,7 @@ let
           packages = helloPackages;
           ports."web.http" = 5000;
           stateDir = "/tmp/state";
+          cacheDir = "/tmp/cache";
           secretsDir = "/tmp/secrets";
         }
       ).processes;

@@ -9,8 +9,11 @@
 #
 #   needs.<n>.type = "secret"   a vars generator `jacquard-<app>_<n>`, one
 #                               prompt; the unit loads its file through
-#                               LoadCredential
+#                               LoadCredential (an optional one only while
+#                               its setting needs.<n>.enable is on)
 #   state.backup = true         clan.core.state.jacquard-<app>
+#   {cache}                     the units' CacheDirectory, never in
+#                               clan.core.state (backups skip it)
 #   routes                      the `endpoints.hosts` export (Clan's
 #                               certificates and DNS), from the hostnames
 #                               the operator sets per placement
@@ -33,9 +36,7 @@
 # One instance of an app per machine: units, state and secrets are named
 # after the app, not the instance.
 #
-# Its own design node, Jacquard / Nix library / Clan service, is proposed;
-# until it's accepted the file is tagged to the library.
-# tend: Jacquard / Nix library
+# tend: Jacquard / Nix library / Clan service
 {
   lib,
   manifest,
@@ -159,6 +160,7 @@ let
       needsOf = type: attrNames (filterAttrs (_: n: n.type == type) (m.needs or { }));
       secretNeeds = needsOf "secret";
       appNeeds = needsOf "app";
+      isOptional = n: m.needs.${n}.optional or false;
       routes = m.routes or { };
       endpoints = manifest.endpoints m;
       backup = (m.state or null) != null && (m.state.backup or false);
@@ -214,21 +216,32 @@ let
                     description = "Pin endpoint `${pe}` to this loopback port (1024 or above) instead of allocating one.";
                   }
                 );
-                needs = genAttrs appNeeds (n: {
-                  url = mkOption {
-                    type = types.nullOr types.str;
-                    default = null;
-                    example = "https://${m.needs.${n}.app}.example.org";
-                    description = ''
-                      The URL of `${m.needs.${n}.app}`'s route `${m.needs.${n}.endpoint}`, which this app needs as `${n}`.
-                      Unset: that route of the app placed on this machine, read from its placement
-                      (`jacquard.apps.${m.needs.${n}.app}.routes.${m.needs.${n}.endpoint}.url`), so it follows the
-                      app if its port is renumbered; an evaluation error if the app isn't placed here.
-                      Set it for an app on another machine. A loopback URL typed here goes stale when
-                      ports are renumbered (placing another app may move them): pin the target's port.
-                    '';
-                  };
-                });
+                needs =
+                  genAttrs appNeeds (n: {
+                    url = mkOption {
+                      type = types.nullOr types.str;
+                      default = null;
+                      example = "https://${m.needs.${n}.app}.example.org";
+                      description = ''
+                        The URL of `${m.needs.${n}.app}`'s route `${m.needs.${n}.endpoint}`, which this app needs as `${n}`.
+                        Unset: that route of the app placed on this machine, read from its placement
+                        (`jacquard.apps.${m.needs.${n}.app}.routes.${m.needs.${n}.endpoint}.url`), so it follows the
+                        app if its port is renumbered; if the app isn't placed here, an evaluation error
+                        (an optional need is left empty instead).
+                        Set it for an app on another machine. A loopback URL typed here goes stale when
+                        ports are renumbered (placing another app may move them): pin the target's port.
+                      '';
+                    };
+                  })
+                  # An optional secret: bound unless the operator turns it
+                  # off, so leaving it out is a choice, never an oversight.
+                  // genAttrs (filter isOptional secretNeeds) (n: {
+                    enable = mkOption {
+                      type = types.bool;
+                      default = true;
+                      description = "Whether to provide the optional secret `${n}`. Off: no vars generator, and the app sees `{needs.${n}.path}` and `{needs.${n}.value}` empty.";
+                    };
+                  });
                 params = mapAttrs (
                   n: d:
                   mkOption {
@@ -249,6 +262,9 @@ let
             }:
             let
               hosts = filter (h: h != null) (mapAttrsToList (_: r: r.host) settings.routes);
+              # The secrets this placement provides: every required one,
+              # and each optional one it leaves enabled.
+              boundSecrets = filter (n: !isOptional n || settings.needs.${n}.enable) secretNeeds;
             in
             {
               exports = mkExports { endpoints.hosts = hosts; };
@@ -291,11 +307,20 @@ let
                       inherit needUrl;
                       # Clan serves a route at its own hostname's root.
                       routePrefix = _: "";
+                      # Only an optional need may be unbound: a secret the
+                      # placement turned off, or an app need with no URL
+                      # whose app isn't placed on this machine.
+                      bound =
+                        n:
+                        if m.needs.${n}.type == "secret" then
+                          elem n boundSecrets
+                        else
+                          settings.needs.${n}.url != null || config.jacquard.apps ? ${m.needs.${n}.app};
                     };
                     secrets = map (n: {
                       name = n;
                       path = config.clan.core.vars.generators.${generator n}.files.value.path;
-                    }) secretNeeds;
+                    }) boundSecrets;
                     routes = mapAttrs (r: _: routeUrl r) routes;
                   };
                   rendered = systemd.render { inherit pkgs inst; };
@@ -356,12 +381,13 @@ let
                         files.value.restartUnits = longRunning;
                         script = ''cat "$prompts/value" > "$out/value"'';
                       }
-                    ) secretNeeds
+                    ) boundSecrets
                   );
 
                   # With DynamicUser, StateDirectory= keeps the data under
                   # /var/lib/private (/var/lib/jacquard/<app> is a symlink
-                  # to it), so that's what is backed up.
+                  # to it), so that's what is backed up. {cache}
+                  # (/var/cache/private/jacquard/<app>) never is.
                   clan.core.state = optionalAttrs backup {
                     "jacquard-${app}".folders = [ "/var/lib/private/jacquard/${app}" ];
                   };

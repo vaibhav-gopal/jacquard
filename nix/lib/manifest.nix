@@ -77,9 +77,14 @@ let
   procsOf = m: if isAttrs (m.processes or null) then m.processes else { };
 
   # Every placeholder a process may use, mapped to its value in `ctx`.
-  # `ctx` = { app; machine; host; stateDir; port = "<proc>.<endpoint>" → int;
+  # `ctx` = { app; machine; host; stateDir; cacheDir;
+  #           port = "<proc>.<endpoint>" → int;
   #           secretPath = need → path; needUrl = need → url;
-  #           routeUrl = route → url; routePrefix = route → prefix; }
+  #           routeUrl = route → url; routePrefix = route → prefix;
+  #           bound? = need → bool (default: every need is bound); }
+  # `{cache}` is every app's: a directory that outlives restarts and
+  # deploys but is never backed up (re-downloadable data), unlike `{state}`,
+  # which only a stateful manifest has.
   # `{needs.<n>.value}` maps to { secret = n; }: a marker the renderer turns
   # into a wrapper that reads the file at process start. A value may also be
   # a list of strings and markers.
@@ -101,23 +106,33 @@ let
           "listen.${e}.host" = ctx.host;
           "listen.${e}.addr" = "${ctx.host}:${port}";
         };
+      # An optional need the placement leaves unbound: its placeholders
+      # are empty. A required one is always bound (its caller fails first).
+      unbound = n: v: (v.optional or false) && !((ctx.bound or (_: true)) n);
       need =
         n: v:
         if (v.type or null) == "secret" then
-          {
-            "needs.${n}.path" = ctx.secretPath n;
-            "needs.${n}.value" = {
-              secret = n;
-            };
-          }
+          if unbound n v then
+            {
+              "needs.${n}.path" = "";
+              "needs.${n}.value" = "";
+            }
+          else
+            {
+              "needs.${n}.path" = ctx.secretPath n;
+              "needs.${n}.value" = {
+                secret = n;
+              };
+            }
         else if (v.type or null) == "app" then
-          { "needs.${n}.url" = ctx.needUrl n; }
+          { "needs.${n}.url" = if unbound n v then "" else ctx.needUrl n; }
         else
           { };
     in
     {
       "app.name" = ctx.app;
       "machine.name" = ctx.machine;
+      cache = ctx.cacheDir;
     }
     # Declared parameters: the placement's value, else the default.
     // lib.mapAttrs' (
@@ -184,6 +199,7 @@ let
     machine = "";
     host = "";
     stateDir = "";
+    cacheDir = "";
     port = _: 0;
     secretPath = _: "";
     needUrl = _: "";
@@ -348,11 +364,14 @@ let
       [ "${path}: expected an attribute set" ]
     else
       optional (!validName n) "${path}: invalid need name"
+      # `optional = true`: the placement may leave it unbound, and its
+      # placeholders are then empty (Alfred's graft 01a20667).
+      ++ optional (!isBool (v.optional or false)) "${path}.optional: expected a boolean"
       ++ (
         if type == "secret" then
-          unknownKeys path [ "type" ] v
+          unknownKeys path [ "type" "optional" ] v
         else if type == "app" then
-          unknownKeys path [ "type" "app" "endpoint" ] v
+          unknownKeys path [ "type" "app" "endpoint" "optional" ] v
           ++ optional (!validName (v.app or null)) "${path}.app: expected the other app's name"
           ++ optional (!validName (v.endpoint or null)) "${path}.endpoint: expected one of the other app's routes"
         else
