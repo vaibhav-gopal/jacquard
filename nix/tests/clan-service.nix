@@ -614,6 +614,108 @@ let
       );
       expected = true;
     };
+    # Optional needs (Alfred's graft 01a20667): Alfred reads `owner` only
+    # under tailnet auth. Provided unless the placement turns it off; off,
+    # no generator, no credential, and its placeholders are empty.
+    clanOptionalSecret =
+      let
+        service = jacquardLib.mkClanService {
+          flake = alfredFlake // {
+            jacquardApps.alfred = lib.recursiveUpdate alfredFlake.jacquardApps.alfred {
+              needs.owner.optional = true;
+            };
+          };
+          app = "alfred";
+        };
+        on = machine [
+          (place {
+            inherit service;
+            instanceName = "alfred";
+          })
+        ];
+        off = machine [
+          (place {
+            inherit service;
+            instanceName = "alfred";
+            settings = {
+              params.auth = "pairing";
+              needs.owner.enable = false;
+            };
+          })
+        ];
+        unit = cfg: unitText cfg "jacquard-app-alfred-server.service";
+      in
+      {
+        expr = {
+          on = builtins.attrNames on.clan.core.vars.generators;
+          off = builtins.attrNames off.clan.core.vars.generators;
+          offLoads = lib.filter (lib.hasPrefix "LoadCredential=") (lines (unit off));
+          offEnv = hasLine ''Environment="ALFRED_ALLOW_LOGIN="'' (unit off);
+          # The key is still read at start, through the wrapper.
+          offWrapper = lib.hasInfix "jacquard-app-alfred-server-env" (lineOf "ExecStart=" (unit off));
+        };
+        expected = {
+          on = [
+            "jacquard-alfred_key"
+            "jacquard-alfred_owner"
+          ];
+          off = [ "jacquard-alfred_key" ];
+          offLoads = [ "LoadCredential=key:/run/secrets/vars/jacquard-alfred_key/value" ];
+          offEnv = true;
+          offWrapper = true;
+        };
+      };
+    # A required secret has no switch: the setting doesn't exist.
+    clanRequiredSecretHasNoSwitch = {
+      expr = fails (place {
+        service = alfredService;
+        instanceName = "alfred";
+        settings.needs.owner.enable = false;
+      }).exports;
+      expected = true;
+    };
+    # An optional app need with no URL, its app not on this machine: empty
+    # instead of an evaluation error; placed here, it resolves as usual.
+    clanOptionalAppNeed =
+      let
+        optionalSearch = jacquardLib.mkClanService {
+          flake = helloFlake // {
+            jacquardApps.hello = lib.recursiveUpdate helloFlake.jacquardApps.hello {
+              needs.search = {
+                type = "app";
+                app = "search";
+                endpoint = "api";
+                optional = true;
+              };
+              processes.web.env.SEARCH = "{needs.search.url}";
+            };
+          };
+          app = "hello";
+        };
+        search' =
+          others:
+          lineOf "Environment=\"SEARCH=" (
+            unitText (machine (
+              [
+                (place {
+                  service = optionalSearch;
+                  instanceName = "hello";
+                })
+              ]
+              ++ others
+            )) "jacquard-app-hello-web.service"
+          );
+      in
+      {
+        expr = {
+          alone = search' [ ];
+          withSearch = search' [ search ];
+        };
+        expected = {
+          alone = ''Environment="SEARCH="'';
+          withSearch = ''Environment="SEARCH=http://127.0.0.1:41001"'';
+        };
+      };
     alfredClan = {
       expr = {
         generators = builtins.attrNames alfredBox.clan.core.vars.generators;

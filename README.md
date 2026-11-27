@@ -124,6 +124,7 @@ settings = {
   routes.<route>.host = "app.example.org";       # unset: the route stays on loopback
   ports."<process>.<endpoint>" = 41500;          # pin a port (1024 or above) instead of allocating one
   needs.<need>.url = "https://other.example.org"; # unset: the app placed on this machine
+  needs.<need>.enable = false;                   # an optional secret this placement doesn't provide
   params.<param> = "value";                      # defaults to the manifest's
 };
 ```

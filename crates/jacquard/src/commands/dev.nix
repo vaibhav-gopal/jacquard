@@ -5,7 +5,7 @@
 #   JACQUARD_EVAL_TARGET     the project flake (jacquardApps, packages)
 #   JACQUARD_EVAL_MODE       "names" | "info" | "render"
 #   JACQUARD_EVAL_APP        the app (info, render)
-#   JACQUARD_EVAL_ARGS       JSON { ports; stateDir; cacheDir; secretsDir; bindings; } (render)
+#   JACQUARD_EVAL_ARGS       JSON { ports; stateDir; cacheDir; secretsDir; bindings; unbound; } (render)
 let
   env = builtins.getEnv;
   jacquard = builtins.getFlake (env "JACQUARD_EVAL_LIB_FLAKE");

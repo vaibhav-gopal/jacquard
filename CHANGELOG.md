@@ -21,6 +21,10 @@ networking are Clan's.
 - `{cache}`: every app's cache directory, kept across restarts and deploys
   but never backed up (systemd `CacheDirectory=`, `./.jacquard/cache/<app>`
   under `jacquard dev`).
+- `needs.<n>.optional = true`: a need a placement may leave unbound, its
+  placeholders then empty. The Clan service gives an optional secret a
+  `needs.<n>.enable` setting (default on; off: no vars generator), and an
+  optional app need with no URL and no app on the machine is left empty.
 
 **Removed**
 - The controller, the agent and their NixOS modules; activation, the

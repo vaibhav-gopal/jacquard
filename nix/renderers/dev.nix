@@ -9,17 +9,30 @@
   common,
 }:
 let
-  inherit (lib) attrNames filterAttrs mapAttrs;
+  inherit (lib)
+    attrNames
+    filter
+    filterAttrs
+    mapAttrs
+    ;
 
   needsOf = type: m: attrNames (filterAttrs (_: n: n.type == type) (m.needs or { }));
+  isOptional = m: n: m.needs.${n}.optional or false;
 in
 {
-  # What the binary must provide before rendering.
-  info = app: m0: {
-    endpoints = manifest.endpoints (manifest.assertValid app m0);
-    secrets = needsOf "secret" m0;
-    apps = needsOf "app" m0;
-  };
+  # What the binary must provide before rendering: every required secret's
+  # file; an optional one's only if it has it.
+  info =
+    app: m0:
+    let
+      secrets = needsOf "secret" m0;
+    in
+    {
+      endpoints = manifest.endpoints (manifest.assertValid app m0);
+      secrets = filter (n: !isOptional m0 n) secrets;
+      optionalSecrets = filter (isOptional m0) secrets;
+      apps = needsOf "app" m0;
+    };
 
   render =
     {
@@ -35,6 +48,8 @@ in
       secretsDir,
       # need → URL (`--with need=url`)
       bindings ? { },
+      # Optional secrets with no file in secretsDir: left empty.
+      unbound ? [ ],
     }:
     let
       m = manifest.assertValid app appManifest;
@@ -59,6 +74,9 @@ in
           n: bindings.${n} or (throw "jacquard dev: `${n}` is another app; pass --with ${n}=<url>");
         routeUrl = r: "http://127.0.0.1:${toString (routePort r)}";
         routePrefix = _: "";
+        # An app need is bound by --with; a secret unless the binary found
+        # no file for it. Only an optional need may stay unbound.
+        bound = n: if m.needs.${n}.type == "app" then bindings ? ${n} else !(lib.elem n unbound);
       };
       inst = {
         inherit app packages;
