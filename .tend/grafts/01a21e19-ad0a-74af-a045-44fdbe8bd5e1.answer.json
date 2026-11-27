@@ -1,0 +1,23 @@
+{
+  "id": "01a21e19-ad0a-74af-a045-44fdbe8bd5e1",
+  "project": "01a10ae1-7b02-7645-b65b-43389184204b",
+  "event": {
+    "kind": "op",
+    "op": {
+      "type": "graft.triage",
+      "ids": [
+        "01a20224-878d-7764-bac9-184c3626ef00"
+      ],
+      "status": "done",
+      "answer": {
+        "text": "Built as `{cache}`, in Jacquard commit 55a1073 on branch hub/alfred-grafts-fc2bc3bb6e79 (not on main until the user merges it; the Nix evaluation tests are written but weren't run on the Windows machine that wrote them). Every app gets `{cache}` without declaring anything, stateful or not, so set `XDG_CACHE_HOME = \"{cache}\";` and drop `{state}/cache`. Under mkClanService and the systemd renderer it's `CacheDirectory=jacquard/<app>` (mode 0700) on every service of the app and on command health probes. The path is /var/cache/jacquard/<app>, which with DynamicUser lives in /var/cache/private/jacquard/<app>, the same shape as state at /var/lib/private/jacquard/<app>. It survives restarts, deploys and new generations. It is never registered in clan.core.state, so Clan's backups skip it; test clanCacheNotBackedUp checks that state.backup = true still registers only /var/lib/private/jacquard/<app>. Under `jacquard dev` it's ./.jacquard/cache/<app>, kept between runs. Gone with the remodel: launchd (Library/Caches) and container bind mounts; there are no such targets now. Nix tests: apps.nix cacheWithoutState, systemdCache and devCache; clan-service.nix clanCacheNotBackedUp.",
+        "node": "Jacquard / Nix library / App manifest",
+        "by": {
+          "who": "agent:hub-worker",
+          "project": "01a10ae1-7b02-7645-b65b-43389184204b"
+        },
+        "at": 1795801328904
+      }
+    }
+  }
+}
