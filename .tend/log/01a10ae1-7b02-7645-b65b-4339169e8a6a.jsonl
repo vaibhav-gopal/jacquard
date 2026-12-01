@@ -1,2 +1,0 @@
-{"batch":"01a10ae1-7b02-7645-b65b-4339169e8a6a","author":"user","at":1791183911682,"message":"start the design of Jacquard"}
-{"op":"node.add","id":"01a10ae1-7b02-7645-b65b-43389184204b","parent":null,"name":"Jacquard","kind":"area","intent":"Continuous deployment for Nix-built machines and apps across a fleet over Tailscale: pull agents, regression-only gating, self-verifying rollback.","status":"building"}

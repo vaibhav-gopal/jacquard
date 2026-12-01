@@ -1,2 +1,0 @@
-{"batch":"01a10e59-ebef-737b-bc4e-c7848a0374d1","after":"01a10e59-ebd3-70ad-8219-bf9dee6fe8d6","author":"user","at":1791242136558,"message":"todo: Join vgwsl2 to the tailnet: sudo tailscale up --ssh (once, interactive)"}
-{"op":"todo.add","id":"01a10e59-ebec-7434-bd0a-a24f861668e9","title":"Join vgwsl2 to the tailnet: sudo tailscale up --ssh (once, interactive)","body":"tailscaled already runs on vgwsl2 (dotfiles modules.tailscale); only the first login is left.","by":"user","refs":[],"waits_on":[],"milestone":null}
