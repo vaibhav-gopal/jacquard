@@ -1,9 +1,0 @@
-baseline = "vg-paradigms"
-rev = "53ea5d9"
-release = "2026.11.23"
-profiles = ["rust"]
-modules = []
-contributions = "open"
-
-[license]
-combo = "mit"

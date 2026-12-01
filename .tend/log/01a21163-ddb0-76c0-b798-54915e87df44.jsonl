@@ -1,3 +1,0 @@
-{"batch":"01a21163-ddb0-76c0-b798-54915e87df44","after":"01a20b38-4022-7106-a3db-b2ee6c56ac7d","author":"policy:Jacquard","at":1795588087216,"message":"Upgrade to vg-paradigms release 2026.11.23, by your auto subscription: its dry run broke nothing"}
-{"op":"doc.set","path":"extends.toml","text":"baseline = \"vg-paradigms\"\nrev = \"53ea5d9\"\nrelease = \"2026.11.23\"\nprofiles = [\"rust\"]\nmodules = []\ncontributions = \"open\"\n\n[license]\ncombo = \"library\"\n"}
-{"op":"journal.add","id":"01a21163-ddad-7173-9707-3bc6ac2fc824","kind":"note","node":null,"title":"Took vg-paradigms release 2026.11.23 by its auto subscription","body":"The dry run broke nothing: no rule it would newly break, no license it would block. What moved:\n- nothing in the rules","supersedes":null}
