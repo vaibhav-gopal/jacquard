@@ -1,7 +1,7 @@
-# RustSec advisories, banned crates and dependency sources: see deny.toml. Licenses are judged against the
-# project's license combo, not here.
-# From the vg-paradigms baseline's rust profile, for a project open to contributions only (rule ci.open).
-# A closed project has no workflow; its checks run in git hooks.
+# RustSec advisories, banned crates and dependency sources: see deny.toml. Licenses aren't checked here
+# (deny.toml's header says which a dependency may carry).
+# For a project open to contributions only (rule ci.open). A closed project has no workflow; its checks
+# run in git hooks.
 name: deny
 
 on:
@@ -18,7 +18,7 @@ jobs:
         with:
           path: jacquard
       # Each private repo this one depends on by path, beside it, through a read-only deploy key
-      # (toolbox pattern: deploy key per private dependency).
+      # (one deploy key per private dependency).
       # On the runner, not cargo-deny-action's container: its musl toolchain isn't the one
       # rust-toolchain.toml asks for.
       # the toolchain, components and targets rust-toolchain.toml pins
