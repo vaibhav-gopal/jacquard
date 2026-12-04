@@ -34,8 +34,8 @@
   (an issue), never patched in from outside.
 - **Secrets never live in repos in the clear.** Two backends, by who uses the secret. Yours (accounts, keys you
   use yourself) are in Proton Pass. One a machine or service needs at run time is age-encrypted in the repo
-  that declares that service, to the machines that run it, and decrypted only there (vg-deployments'
-  `secrets/*.age`). The OS keychain holds only what a tool keeps for you on one machine.
+  that declares that service, to the machines that run it, and decrypted only there (Clan's vars in
+  vg-dotfiles). The OS keychain holds only what a tool keeps for you on one machine.
 - **Decisions are written down.** Where a feature belongs, the rules that apply, and the decisions and
   missteps behind them are kept with the project (its README, its docs, its commit messages); read them
   instead of guessing, and record what you decide.
