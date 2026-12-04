@@ -4,8 +4,6 @@
 //! - [`process`]: the one process runner Jacquard uses (argv arrays, never
 //!   shell strings; timeout + kill; captured output).
 //! - [`Nix`]: typed `nix eval` / `nix build`.
-//!
-//! tend: Jacquard / Libraries / Nix
 
 mod nix;
 pub mod process;

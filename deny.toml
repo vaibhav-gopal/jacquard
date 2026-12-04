@@ -1,8 +1,8 @@
-# cargo-deny policy: `cargo deny --workspace check advisories bans sources`, the design's `cargo deny`
-# test, run by the git hooks before a push (no CI: the project is closed to contributions, rule ci.closed).
+# cargo-deny policy: `cargo deny --workspace check advisories bans sources`, run before a push (no CI: the
+# project is closed to contributions, rule ci.closed).
 #
-# Licenses are not checked here: the project is licensed under a combo of the vg-paradigms baseline
-# (.tend/extends.toml), and `tend check` judges every shipping dependency's license against what that
+# Licenses are not checked here: the project is licensed under one of the vg-paradigms baseline's license
+# combos (licensing/combos.toml), and every shipping dependency's license is judged against what that
 # combo's options allow. This file keeps the rest: security advisories, banned or duplicated crates,
 # and where crates come from.
 

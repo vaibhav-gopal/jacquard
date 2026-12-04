@@ -35,8 +35,6 @@
 #
 # One instance of an app per machine: units, state and secrets are named
 # after the app, not the instance.
-#
-# tend: Jacquard / Nix library / Clan service
 {
   lib,
   manifest,

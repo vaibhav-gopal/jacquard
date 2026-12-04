@@ -6,8 +6,6 @@
 //! Then it builds what the processes need, starts them in `after` order,
 //! prints each route's URL and waits. When one process exits, the rest are
 //! stopped. Linux and macOS only.
-//!
-//! tend: Jacquard / CLI / dev
 
 use std::collections::BTreeMap;
 use std::fs;

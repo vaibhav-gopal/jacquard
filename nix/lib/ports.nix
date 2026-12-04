@@ -15,8 +15,6 @@
 #                the ones already running
 #   → endpoint → port. New endpoints take the lowest free ports of the
 #     range, in sorted order; pins for endpoints that are gone are dropped.
-#
-# tend: Jacquard / Nix library / Ports
 { lib, manifest }:
 let
   inherit (lib)

@@ -8,8 +8,6 @@
 # Each process is a hardened service with a dynamic user, its state under
 # StateDirectory, its cache under CacheDirectory, secrets through
 # LoadCredential, loopback-only binds.
-#
-# tend: Jacquard / Nix library / Renderers / systemd
 {
   lib,
   manifest,

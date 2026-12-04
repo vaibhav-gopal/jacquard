@@ -1,8 +1,6 @@
 # dev renderer (DESIGN.md §4.2): a manifest → the process list
 # `jacquard dev` runs. The binary only picks free ports and directories
 # and spawns what this returns; all wiring is resolved here.
-#
-# tend: Jacquard / Nix library / Renderers / dev
 {
   lib,
   manifest,

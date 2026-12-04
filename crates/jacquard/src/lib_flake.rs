@@ -8,8 +8,6 @@
 //!    installed binary always evaluates with the library it shipped with;
 //! 3. for `cargo build` from a checkout, the checkout itself as
 //!    `git+file://` (Nix then sees only git-tracked files).
-//!
-//! tend: Jacquard / CLI
 
 use std::path::Path;
 

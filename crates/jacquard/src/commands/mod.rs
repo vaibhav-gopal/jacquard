@@ -1,6 +1,4 @@
 //! One module per CLI command.
-//!
-//! tend: Jacquard / CLI
 
 pub(crate) mod check;
 pub(crate) mod dev;

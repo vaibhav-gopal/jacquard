@@ -1,6 +1,7 @@
-# RustSec advisories, banned crates and dependency sources: see deny.toml. Licenses are `tend check`'s.
-# Rendered by the vg-paradigms baseline (rust profile) for a project open to contributions only (rule
-# ci.open): ask the baseline to change it. A closed project has no workflow; its checks run in git hooks.
+# RustSec advisories, banned crates and dependency sources: see deny.toml. Licenses are judged against the
+# project's license combo, not here.
+# From the vg-paradigms baseline's rust profile, for a project open to contributions only (rule ci.open).
+# A closed project has no workflow; its checks run in git hooks.
 name: deny
 
 on:

@@ -8,8 +8,6 @@
 # state dir, secret paths, URLs). Validation builds the same table with a
 # context whose values are never forced, so the set of valid placeholders
 # has exactly one definition.
-#
-# tend: Jacquard / Nix library / App manifest
 { lib }:
 let
   inherit (lib)

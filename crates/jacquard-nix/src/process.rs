@@ -1,7 +1,5 @@
 //! A process runner that only takes argv arrays (never shell strings), with
 //! a timeout that kills the child, capturing stdout and stderr.
-//!
-//! tend: Jacquard / Libraries / Nix
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;

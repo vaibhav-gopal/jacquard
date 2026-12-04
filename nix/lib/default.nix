@@ -1,8 +1,6 @@
 # Jacquard's Nix library: the one implementation of the app manifest's
 # schema and validation, port allocation and the renderers. Takes only
 # nixpkgs' lib; a renderer gets a target's pkgs from its caller.
-#
-# tend: Jacquard / Nix library
 { lib }:
 let
   manifest = import ./manifest.nix { inherit lib; };

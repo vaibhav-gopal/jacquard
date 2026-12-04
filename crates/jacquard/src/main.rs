@@ -1,7 +1,5 @@
 //! The `jacquard` binary: checks an app's manifest and runs it locally
 //! (DESIGN.md §3.3, §4.2).
-//!
-//! tend: Jacquard / CLI
 
 // The binary is the one place that talks to the terminal.
 #![allow(clippy::print_stdout, clippy::print_stderr)]

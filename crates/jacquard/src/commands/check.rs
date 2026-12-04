@@ -1,8 +1,6 @@
 //! `jacquard check [path]`: validate a project's app manifests (its
 //! `jacquardApps`) by evaluating `nix/lib`'s `checkApps`; no rule is
 //! re-implemented here.
-//!
-//! tend: Jacquard / CLI / check
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

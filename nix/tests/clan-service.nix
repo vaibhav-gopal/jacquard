@@ -4,8 +4,6 @@
 # its NixOS module evaluated in a real NixOS configuration beside a stub of
 # the two Clan options it writes (vars generators, state). Clan's own
 # evaluation of the same services is nix/tests/clan/flake.nix.
-#
-# tend: Jacquard / Testing
 {
   pkgs,
   jacquardLib,

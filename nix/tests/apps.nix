@@ -1,7 +1,5 @@
 # Pure evaluation tests for the app manifest (schema, validation,
 # placeholders), port allocation and the systemd and dev renderers.
-#
-# tend: Jacquard / Testing
 { pkgs, jacquardLib }:
 let
   inherit (pkgs) lib;
